@@ -1,6 +1,14 @@
 package mcpserver
 
 import (
+	"context"
+	"fmt"
+	"sort"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/talhaHavadar/interstellar/internal/audit"
 	"github.com/talhaHavadar/interstellar/internal/policy"
 	"github.com/talhaHavadar/interstellar/internal/registry"
 	"github.com/talhaHavadar/interstellar/internal/session"
@@ -42,12 +50,17 @@ type portStatus struct {
 }
 
 type targetStatus struct {
-	Name     string            `json:"name"`
-	Wormhole string            `json:"wormhole"`
-	Port     string            `json:"port"`
-	Type     string            `json:"type,omitempty"`
-	Via      map[string]string `json:"via,omitempty"`
-	Live     bool              `json:"live"`
+	Name        string            `json:"name"`
+	Wormhole    string            `json:"wormhole"`
+	Port        string            `json:"port"`
+	Type        string            `json:"type,omitempty"`
+	Via         map[string]string `json:"via,omitempty"`
+	Live        bool              `json:"live"`
+	Connecting  bool              `json:"connecting,omitempty"`
+	IdleTimeout string            `json:"idle_timeout"`
+	// IdleExpiresAt is when an unused live link will be torn down; omitted
+	// while a call holds it.
+	IdleExpiresAt *time.Time `json:"idle_expires_at,omitempty"`
 }
 
 func buildStatus(version string, reg *registry.Registry, pol *policy.Engine, sess *session.Manager, byType map[string][]string) statusPayload {
@@ -85,7 +98,12 @@ func buildStatus(version string, reg *registry.Registry, pol *policy.Engine, ses
 			if t.Hidden {
 				continue
 			}
-			ts := targetStatus{Name: name, Wormhole: t.Wormhole, Port: t.Port, Via: t.Via, Live: sess.IsLive(name)}
+			ts := targetStatus{Name: name, Wormhole: t.Wormhole, Port: t.Port, Via: t.Via}
+			info := sess.Info(name)
+			ts.Live, ts.Connecting, ts.IdleTimeout = info.Live, info.Connecting, info.IdleTimeout.String()
+			if !info.IdleExpires.IsZero() {
+				ts.IdleExpiresAt = &info.IdleExpires
+			}
 			if wh, ok := reg.Get(t.Wormhole); ok {
 				if p := findPort(wh.Manifest.Provides, t.Port); p != nil {
 					ts.Type = p.Type
@@ -95,4 +113,56 @@ func buildStatus(version string, reg *registry.Registry, pol *policy.Engine, ses
 		}
 	}
 	return payload
+}
+
+type connectPayload struct {
+	Target      string     `json:"target"`
+	Live        bool       `json:"live"`
+	IdleTimeout string     `json:"idle_timeout"`
+	IdleExpires *time.Time `json:"idle_expires_at,omitempty"`
+}
+
+func connectTool(ctx context.Context, req *mcp.CallToolRequest, name string, flow *authFlow, aud *audit.Log) (*mcp.CallToolResult, any, error) {
+	callID := newCallID()
+	start := time.Now()
+	record := audit.Record{
+		Time: start, CallID: callID, Wormhole: "interstellar", Tool: "connect",
+		Decision: "allow", Args: req.Params.Arguments, Targets: map[string]string{"target": name},
+	}
+	fail := func(msg string) (*mcp.CallToolResult, any, error) {
+		record.IsError, record.Error = true, msg
+		record.Duration = time.Since(start)
+		aud.Write(record)
+		return toolError(msg), nil, nil
+	}
+
+	if flow.sess == nil {
+		return fail("no targets are configured")
+	}
+	t, ok := flow.sess.Targets()[name]
+	if !ok || t.Hidden {
+		var names []string
+		for n, tt := range flow.sess.Targets() {
+			if !tt.Hidden {
+				names = append(names, n)
+			}
+		}
+		sort.Strings(names)
+		return fail(fmt.Sprintf("unknown target %q; choose one of %v", name, names))
+	}
+
+	lease, err := flow.acquire(ctx, req.Session, callID, name, func(string) {})
+	if err != nil {
+		return fail(connectError(name, err))
+	}
+	lease.Release()
+
+	info := flow.sess.Info(name)
+	out := connectPayload{Target: name, Live: info.Live, IdleTimeout: info.IdleTimeout.String()}
+	if !info.IdleExpires.IsZero() {
+		out.IdleExpires = &info.IdleExpires
+	}
+	record.Duration = time.Since(start)
+	aud.Write(record)
+	return nil, out, nil
 }

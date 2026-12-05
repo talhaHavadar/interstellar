@@ -19,6 +19,32 @@
 //	      known_hosts_file: /etc/interstellar/known_hosts
 //	    via:
 //	      net: corp-vpn        # optional: route through a network-context target
+//
+// For hosts that ask for a login code over keyboard-interactive, such as a
+// TOTP code, set `challenges`. The wormhole matches each question against the
+// rules' regexes in order. `answer` is one of:
+//
+//   - "password": the configured password.
+//   - "interactive": the core asks a person on a page the gateway serves, and
+//     the code never reaches the agent.
+//   - {static: ...} or {static_env: ...}: a fixed value.
+//
+// A question that matches no rule fails the login. If the server asks a
+// question again, the wormhole treats the earlier answer as rejected and
+// aborts instead of retrying. With `challenges` unset and a password
+// configured, the wormhole answers only password questions.
+//
+//	password_env: BOX_PW
+//	challenges:
+//	  - prompt: "(?i)password"
+//	    answer: password
+//	  - prompt: "(?i)verification code"
+//	    answer: interactive
+//
+// The wormhole sends keepalive@openssh.com every keepalive_interval_ms,
+// 30000 by default. A negative value disables it. When the connection dies,
+// the core drops the link and the next call reconnects. See
+// docs/design/ssh-interactive-auth.md.
 package main
 
 import (
@@ -70,10 +96,13 @@ func openSSHLink(ctx context.Context, req *wormhole.LinkRequest) (*wormhole.Acti
 		}
 	}
 
+	cfg.prompt = req.Prompt
 	client, err := connect(ctx, cfg, dial)
 	if err != nil {
 		return nil, err
 	}
+	died := make(chan struct{})
+	go supervise(client, cfg.keepalive(), died)
 
 	run := func(ctx context.Context, cmd wormhole.Command, sink wormhole.ExecSink) error {
 		return runOverSSH(ctx, client, cmd, sink)
@@ -86,6 +115,7 @@ func openSSHLink(ctx context.Context, req *wormhole.LinkRequest) (*wormhole.Acti
 
 	return &wormhole.ActiveLink{
 		Descriptor: desc,
+		Died:       died,
 		Close: func() error {
 			_ = stop()
 			return client.Close()

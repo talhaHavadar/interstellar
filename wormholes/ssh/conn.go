@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -47,7 +49,91 @@ type sshConfig struct {
 	HostKey                  string `json:"host_key"`
 	InsecureSkipHostKeyCheck bool   `json:"insecure_skip_host_key_check"`
 
+	// Challenges answer keyboard-interactive questions by matching each
+	// question's text. A question no rule matches fails the handshake. When
+	// unset and a password is configured, password-like questions are
+	// answered with the password and nothing else.
+	Challenges []challengeRule `json:"challenges"`
+
 	ConnectTimeoutMs int64 `json:"connect_timeout_ms"`
+	// KeepaliveIntervalMs is how often a keepalive@openssh.com request probes
+	// the connection; a probe unanswered within one interval marks the link
+	// dead so the core re-establishes it. Zero uses 30s, negative disables.
+	KeepaliveIntervalMs int64 `json:"keepalive_interval_ms"`
+
+	prompt promptFunc
+}
+
+type promptFunc func(ctx context.Context, req wormhole.PromptRequest) (string, error)
+
+const defaultKeepalive = 30 * time.Second
+
+func (c *sshConfig) keepalive() time.Duration {
+	switch {
+	case c.KeepaliveIntervalMs < 0:
+		return 0
+	case c.KeepaliveIntervalMs == 0:
+		return defaultKeepalive
+	}
+	return time.Duration(c.KeepaliveIntervalMs) * time.Millisecond
+}
+
+type challengeRule struct {
+	Prompt string          `json:"prompt"`
+	Answer challengeAnswer `json:"answer"`
+
+	re *regexp.Regexp
+}
+
+const (
+	answerPassword    = "password"
+	answerInteractive = "interactive"
+	answerStatic      = "static"
+)
+
+type challengeAnswer struct {
+	kind   string
+	static string
+}
+
+func (a *challengeAnswer) UnmarshalJSON(b []byte) error {
+	var word string
+	if err := json.Unmarshal(b, &word); err == nil {
+		switch word {
+		case answerPassword, answerInteractive:
+			a.kind = word
+			return nil
+		}
+		return fmt.Errorf("answer %q is not valid (use \"password\", \"interactive\", {static: ...} or {static_env: ...})", word)
+	}
+	var obj struct {
+		Static    *string `json:"static"`
+		StaticEnv string  `json:"static_env"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&obj); err != nil {
+		return fmt.Errorf("answer must be \"password\", \"interactive\", {static: ...} or {static_env: ...}: %w", err)
+	}
+	switch {
+	case obj.Static != nil && obj.StaticEnv == "":
+		a.kind, a.static = answerStatic, *obj.Static
+	case obj.Static == nil && obj.StaticEnv != "":
+		v := os.Getenv(obj.StaticEnv)
+		if v == "" {
+			return fmt.Errorf("static_env %q is not set", obj.StaticEnv)
+		}
+		a.kind, a.static = answerStatic, v
+	default:
+		return fmt.Errorf("answer needs exactly one of static or static_env")
+	}
+	return nil
+}
+
+var legacyPasswordRule = challengeRule{
+	Prompt: "(?i)pass(word|phrase)",
+	Answer: challengeAnswer{kind: answerPassword},
+	re:     regexp.MustCompile("(?i)pass(word|phrase)"),
 }
 
 func parseConfig(raw json.RawMessage) (*sshConfig, error) {
@@ -65,6 +151,20 @@ func parseConfig(raw json.RawMessage) (*sshConfig, error) {
 	}
 	if cfg.Port == 0 {
 		cfg.Port = 22
+	}
+	for i := range cfg.Challenges {
+		r := &cfg.Challenges[i]
+		re, err := regexp.Compile(r.Prompt)
+		if err != nil {
+			return nil, fmt.Errorf("ssh target config: challenges[%d].prompt: %w", i, err)
+		}
+		r.re = re
+		if r.Answer.kind == "" {
+			return nil, fmt.Errorf("ssh target config: challenges[%d]: answer is required", i)
+		}
+		if r.Answer.kind == answerPassword && resolvePassword(cfg) == "" {
+			return nil, fmt.Errorf("ssh target config: challenges[%d] answers with the password but none is configured (set password or password_env)", i)
+		}
 	}
 	return cfg, nil
 }
@@ -95,7 +195,7 @@ func socksDialer(socketPath string) (dialer, error) {
 }
 
 func connect(ctx context.Context, cfg *sshConfig, dial dialer) (*ssh.Client, error) {
-	auth, cleanup, err := authMethods(cfg)
+	auth, cleanup, err := authMethods(ctx, cfg)
 	if err != nil {
 		cleanup()
 		return nil, err
@@ -107,21 +207,27 @@ func connect(ctx context.Context, cfg *sshConfig, dial dialer) (*ssh.Client, err
 		return nil, err
 	}
 
+	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
+	hostKeyAlgos, err := hostKeyAlgorithms(cfg, addr)
+	if err != nil {
+		return nil, err
+	}
 	clientCfg := &ssh.ClientConfig{
-		User:            cfg.User,
-		Auth:            auth,
-		HostKeyCallback: hostKey,
-		Timeout:         15 * time.Second,
+		User:              cfg.User,
+		Auth:              auth,
+		HostKeyCallback:   hostKey,
+		HostKeyAlgorithms: hostKeyAlgos,
+		Timeout:           15 * time.Second,
 	}
 
+	dialCtx := ctx
 	if cfg.ConnectTimeoutMs > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, time.Duration(cfg.ConnectTimeoutMs)*time.Millisecond)
+		dialCtx, cancel = context.WithTimeout(ctx, time.Duration(cfg.ConnectTimeoutMs)*time.Millisecond)
 		defer cancel()
 	}
 
-	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
-	conn, err := dial(ctx, addr)
+	conn, err := dial(dialCtx, addr)
 	if err != nil {
 		return nil, fmt.Errorf("dialing %s: %w", addr, err)
 	}
@@ -130,6 +236,15 @@ func connect(ctx context.Context, cfg *sshConfig, dial dialer) (*ssh.Client, err
 	// host-key callback would choke on (it expects host:port). Report the real
 	// target address so verification sees the host we actually reached.
 	conn = &targetAddrConn{Conn: conn, target: tcpLikeAddr(addr)}
+	handshakeDone := make(chan struct{})
+	defer close(handshakeDone)
+	go func() {
+		select {
+		case <-ctx.Done():
+			conn.Close()
+		case <-handshakeDone:
+		}
+	}()
 	c, chans, reqs, err := ssh.NewClientConn(conn, addr, clientCfg)
 	if err != nil {
 		conn.Close()
@@ -141,7 +256,7 @@ func connect(ctx context.Context, cfg *sshConfig, dial dialer) (*ssh.Client, err
 // authMethods builds the SSH auth methods from the config. It returns a
 // cleanup function that releases any agent connection; the caller invokes it
 // after the handshake. cleanup is always safe to call, even on error.
-func authMethods(cfg *sshConfig) ([]ssh.AuthMethod, func(), error) {
+func authMethods(ctx context.Context, cfg *sshConfig) ([]ssh.AuthMethod, func(), error) {
 	var methods []ssh.AuthMethod
 	var closers []func()
 	cleanup := func() {
@@ -192,24 +307,92 @@ func authMethods(cfg *sshConfig) ([]ssh.AuthMethod, func(), error) {
 		methods = append(methods, ssh.PublicKeysCallback(ag.Signers))
 	}
 
-	if password := resolvePassword(cfg); password != "" {
-		// Offer both the password method and keyboard-interactive: many
-		// sshd configs present the password prompt via the latter.
+	password := resolvePassword(cfg)
+	if password != "" {
 		methods = append(methods, ssh.Password(password))
-		methods = append(methods, ssh.KeyboardInteractive(
-			func(_, _ string, questions []string, _ []bool) ([]string, error) {
-				answers := make([]string, len(questions))
-				for i := range answers {
-					answers[i] = password
-				}
-				return answers, nil
-			}))
+	}
+	rules := cfg.Challenges
+	if len(rules) == 0 && password != "" {
+		rules = []challengeRule{legacyPasswordRule}
+	}
+	if len(rules) > 0 {
+		h := &challengeHandler{ctx: ctx, rules: rules, password: password, prompt: cfg.prompt}
+		methods = append(methods, ssh.KeyboardInteractive(h.answer))
 	}
 
 	if len(methods) == 0 {
 		return nil, cleanup, fmt.Errorf("ssh target config: no authentication (set key_file, key_data, use_agent, password, or password_env)")
 	}
 	return methods, cleanup, nil
+}
+
+// maxChallengeRounds caps keyboard-interactive rounds per handshake: PAM
+// rate-limits failed attempts, so a server that keeps asking is not humoured.
+const maxChallengeRounds = 3
+
+type challengeHandler struct {
+	ctx      context.Context
+	rules    []challengeRule
+	password string
+	prompt   promptFunc
+
+	rounds   int
+	answered map[string]bool // questions already answered in this handshake
+}
+
+func (h *challengeHandler) answer(_, _ string, questions []string, echos []bool) ([]string, error) {
+	if len(questions) == 0 {
+		return nil, nil
+	}
+	for _, q := range questions {
+		if h.answered[q] {
+			return nil, fmt.Errorf("server asked %q again after it was answered; "+
+				"treating the answer as rejected and not retrying (PAM rate-limits attempts)", q)
+		}
+	}
+	if h.rounds++; h.rounds > maxChallengeRounds {
+		return nil, fmt.Errorf("server asked more than %d keyboard-interactive rounds; giving up", maxChallengeRounds)
+	}
+
+	answers := make([]string, len(questions))
+	for i, q := range questions {
+		rule := h.match(q)
+		if rule == nil {
+			return nil, fmt.Errorf("no challenge configured for keyboard-interactive question %q", q)
+		}
+		switch rule.Answer.kind {
+		case answerPassword:
+			answers[i] = h.password
+		case answerStatic:
+			answers[i] = rule.Answer.static
+		case answerInteractive:
+			if h.prompt == nil {
+				return nil, fmt.Errorf("question %q needs a human answer but interactive prompts are unavailable", q)
+			}
+			echo := i < len(echos) && echos[i]
+			a, err := h.prompt(h.ctx, wormhole.PromptRequest{Message: q, Echo: echo})
+			if err != nil {
+				return nil, fmt.Errorf("interactive answer for %q: %w", q, err)
+			}
+			answers[i] = a
+		}
+	}
+	if h.answered == nil {
+		h.answered = map[string]bool{}
+	}
+	for _, q := range questions {
+		h.answered[q] = true
+	}
+	return answers, nil
+}
+
+func (h *challengeHandler) match(question string) *challengeRule {
+	for i := range h.rules {
+		if h.rules[i].re.MatchString(question) {
+			return &h.rules[i]
+		}
+	}
+	return nil
 }
 
 // resolvePassword returns the configured password, preferring the value from
@@ -354,3 +537,47 @@ type tcpLikeAddr string
 
 func (a tcpLikeAddr) Network() string { return "tcp" }
 func (a tcpLikeAddr) String() string  { return string(a) }
+
+func supervise(client *ssh.Client, interval time.Duration, died chan<- struct{}) {
+	gone := make(chan struct{})
+	go func() {
+		_ = client.Wait()
+		close(gone)
+	}()
+	defer close(died)
+
+	if interval <= 0 {
+		<-gone
+		return
+	}
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-gone:
+			return
+		case <-tick.C:
+			if !probe(client, interval) {
+				client.Close()
+				<-gone
+				return
+			}
+		}
+	}
+}
+
+// probe sends a keepalive@openssh.com global request. Servers answer unknown
+// requests with a failure reply, which still proves the peer is alive.
+func probe(client *ssh.Client, timeout time.Duration) bool {
+	res := make(chan error, 1)
+	go func() {
+		_, _, err := client.SendRequest("keepalive@openssh.com", true, nil)
+		res <- err
+	}()
+	select {
+	case err := <-res:
+		return err == nil
+	case <-time.After(timeout):
+		return false
+	}
+}

@@ -52,7 +52,7 @@ func TestHostKeyCallbackRequiresVerification(t *testing.T) {
 }
 
 func TestAuthMethodsRequireSomething(t *testing.T) {
-	_, cleanup, err := authMethods(&sshConfig{})
+	_, cleanup, err := authMethods(context.Background(), &sshConfig{})
 	cleanup()
 	if err == nil {
 		t.Error("no auth configured must fail")
@@ -61,7 +61,7 @@ func TestAuthMethodsRequireSomething(t *testing.T) {
 
 func TestAuthMethodsAgentNeedsSocket(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", "")
-	_, cleanup, err := authMethods(&sshConfig{UseAgent: true})
+	_, cleanup, err := authMethods(context.Background(), &sshConfig{UseAgent: true})
 	cleanup()
 	if err == nil {
 		t.Error("use_agent without a socket must fail")

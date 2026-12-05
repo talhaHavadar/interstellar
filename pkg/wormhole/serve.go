@@ -3,6 +3,7 @@ package wormhole
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -20,8 +21,15 @@ type server struct {
 
 	w *Wormhole
 
-	mu    sync.Mutex
-	links map[string]*servedLink
+	mu      sync.Mutex
+	links   map[string]*servedLink
+	prompts map[string]chan promptAnswer
+	nextID  uint64
+}
+
+type promptAnswer struct {
+	answer string
+	err    error
 }
 
 type servedLink struct {
@@ -31,7 +39,7 @@ type servedLink struct {
 }
 
 func newServer(w *Wormhole) *server {
-	return &server{w: w, links: map[string]*servedLink{}}
+	return &server{w: w, links: map[string]*servedLink{}, prompts: map[string]chan promptAnswer{}}
 }
 
 func (s *server) Describe(_ context.Context, _ *wormholev1.DescribeRequest) (*wormholev1.DescribeResponse, error) {
@@ -129,6 +137,7 @@ func (s *server) OpenLink(req *wormholev1.OpenLinkRequest, stream grpc.ServerStr
 		Config: json.RawMessage(req.ConfigJson),
 		Links:  upstream,
 		emit:   func(ev *wormholev1.OpenLinkResponse) { _ = send(ev) },
+		prompt: s.prompt,
 	})
 	if err != nil {
 		return status.Errorf(codes.FailedPrecondition, "opening link: %v", err)
@@ -193,6 +202,48 @@ func (s *server) CloseLink(_ context.Context, req *wormholev1.CloseLinkRequest) 
 		return nil, status.Errorf(codes.Internal, "closing link: %v", err)
 	}
 	return &wormholev1.CloseLinkResponse{}, nil
+}
+
+func (s *server) AnswerPrompt(_ context.Context, req *wormholev1.AnswerPromptRequest) (*wormholev1.AnswerPromptResponse, error) {
+	s.mu.Lock()
+	ch, ok := s.prompts[req.PromptId]
+	delete(s.prompts, req.PromptId)
+	s.mu.Unlock()
+	if !ok {
+		return nil, status.Errorf(codes.NotFound, "no pending prompt %q", req.PromptId)
+	}
+	pa := promptAnswer{answer: req.Answer}
+	if req.Error != "" {
+		pa.err = errors.New(req.Error)
+	}
+	ch <- pa
+	return &wormholev1.AnswerPromptResponse{}, nil
+}
+
+func (s *server) prompt(ctx context.Context, emit func(*wormholev1.OpenLinkResponse), req PromptRequest) (string, error) {
+	s.mu.Lock()
+	s.nextID++
+	id := fmt.Sprintf("pr_%d", s.nextID)
+	ch := make(chan promptAnswer, 1)
+	s.prompts[id] = ch
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.prompts, id)
+		s.mu.Unlock()
+	}()
+
+	emit(&wormholev1.OpenLinkResponse{
+		Event: &wormholev1.OpenLinkResponse_Prompt{
+			Prompt: &wormholev1.PromptEvent{PromptId: id, Message: req.Message, Echo: req.Echo},
+		},
+	})
+	select {
+	case pa := <-ch:
+		return pa.answer, pa.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
 }
 
 func (s *server) Health(_ context.Context, _ *wormholev1.HealthRequest) (*wormholev1.HealthResponse, error) {

@@ -121,6 +121,18 @@ knowing anything about the path. See
 [config.example.yaml](config.example.yaml) and
 [docs/architecture.md](docs/architecture.md).
 
+### Hosts that need a login code
+
+An `ssh` target matches each keyboard-interactive question against
+configured rules. A question that needs a person, such as a TOTP code, goes to
+a web page the gateway serves, and the code never reaches the agent. Call
+`interstellar__connect` at the start of a session to log in once. The link then
+stays up for the target's `idle_timeout`. See
+[docs/design/ssh-interactive-auth.md](docs/design/ssh-interactive-auth.md) and
+the `2fa-box` example in [config.example.yaml](config.example.yaml). If the
+browser reaches the gateway at a different address than the one it listens on,
+as in a container, set `public_url`.
+
 ## Configuration
 
 Copy [config.example.yaml](config.example.yaml) and pass it with

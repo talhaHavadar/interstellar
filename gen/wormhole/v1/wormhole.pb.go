@@ -902,6 +902,7 @@ type OpenLinkResponse struct {
 	//	*OpenLinkResponse_State
 	//	*OpenLinkResponse_Log
 	//	*OpenLinkResponse_Progress
+	//	*OpenLinkResponse_Prompt
 	Event         isOpenLinkResponse_Event `protobuf_oneof:"event"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -980,6 +981,15 @@ func (x *OpenLinkResponse) GetProgress() *ProgressEvent {
 	return nil
 }
 
+func (x *OpenLinkResponse) GetPrompt() *PromptEvent {
+	if x != nil {
+		if x, ok := x.Event.(*OpenLinkResponse_Prompt); ok {
+			return x.Prompt
+		}
+	}
+	return nil
+}
+
 type isOpenLinkResponse_Event interface {
 	isOpenLinkResponse_Event()
 }
@@ -1004,6 +1014,12 @@ type OpenLinkResponse_Progress struct {
 	Progress *ProgressEvent `protobuf:"bytes,4,opt,name=progress,proto3,oneof"`
 }
 
+type OpenLinkResponse_Prompt struct {
+	// The wormhole needs a human-supplied value (e.g. a TOTP code) to finish
+	// bringing the link up. The core answers with AnswerPrompt.
+	Prompt *PromptEvent `protobuf:"bytes,5,opt,name=prompt,proto3,oneof"`
+}
+
 func (*OpenLinkResponse_Up) isOpenLinkResponse_Event() {}
 
 func (*OpenLinkResponse_State) isOpenLinkResponse_Event() {}
@@ -1011,6 +1027,171 @@ func (*OpenLinkResponse_State) isOpenLinkResponse_Event() {}
 func (*OpenLinkResponse_Log) isOpenLinkResponse_Event() {}
 
 func (*OpenLinkResponse_Progress) isOpenLinkResponse_Event() {}
+
+func (*OpenLinkResponse_Prompt) isOpenLinkResponse_Event() {}
+
+// PromptEvent asks the core to obtain a value from a human.
+type PromptEvent struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Identifier, unique per wormhole process, echoed in AnswerPrompt.
+	PromptId string `protobuf:"bytes,1,opt,name=prompt_id,json=promptId,proto3" json:"prompt_id,omitempty"`
+	// What is being asked, as the wormhole received it (e.g. the server's
+	// "Verification code:" question).
+	Message string `protobuf:"bytes,2,opt,name=message,proto3" json:"message,omitempty"`
+	// True when the answer may be shown while typing; false for secrets.
+	Echo          bool `protobuf:"varint,3,opt,name=echo,proto3" json:"echo,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PromptEvent) Reset() {
+	*x = PromptEvent{}
+	mi := &file_interstellar_wormhole_v1_wormhole_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PromptEvent) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PromptEvent) ProtoMessage() {}
+
+func (x *PromptEvent) ProtoReflect() protoreflect.Message {
+	mi := &file_interstellar_wormhole_v1_wormhole_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PromptEvent.ProtoReflect.Descriptor instead.
+func (*PromptEvent) Descriptor() ([]byte, []int) {
+	return file_interstellar_wormhole_v1_wormhole_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *PromptEvent) GetPromptId() string {
+	if x != nil {
+		return x.PromptId
+	}
+	return ""
+}
+
+func (x *PromptEvent) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
+func (x *PromptEvent) GetEcho() bool {
+	if x != nil {
+		return x.Echo
+	}
+	return false
+}
+
+type AnswerPromptRequest struct {
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	PromptId string                 `protobuf:"bytes,1,opt,name=prompt_id,json=promptId,proto3" json:"prompt_id,omitempty"`
+	Answer   string                 `protobuf:"bytes,2,opt,name=answer,proto3" json:"answer,omitempty"`
+	// Non-empty when no answer could be obtained (timeout, declined). The
+	// wormhole fails the pending Prompt with this message.
+	Error         string `protobuf:"bytes,3,opt,name=error,proto3" json:"error,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AnswerPromptRequest) Reset() {
+	*x = AnswerPromptRequest{}
+	mi := &file_interstellar_wormhole_v1_wormhole_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AnswerPromptRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AnswerPromptRequest) ProtoMessage() {}
+
+func (x *AnswerPromptRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_interstellar_wormhole_v1_wormhole_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AnswerPromptRequest.ProtoReflect.Descriptor instead.
+func (*AnswerPromptRequest) Descriptor() ([]byte, []int) {
+	return file_interstellar_wormhole_v1_wormhole_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *AnswerPromptRequest) GetPromptId() string {
+	if x != nil {
+		return x.PromptId
+	}
+	return ""
+}
+
+func (x *AnswerPromptRequest) GetAnswer() string {
+	if x != nil {
+		return x.Answer
+	}
+	return ""
+}
+
+func (x *AnswerPromptRequest) GetError() string {
+	if x != nil {
+		return x.Error
+	}
+	return ""
+}
+
+type AnswerPromptResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AnswerPromptResponse) Reset() {
+	*x = AnswerPromptResponse{}
+	mi := &file_interstellar_wormhole_v1_wormhole_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AnswerPromptResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AnswerPromptResponse) ProtoMessage() {}
+
+func (x *AnswerPromptResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_interstellar_wormhole_v1_wormhole_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AnswerPromptResponse.ProtoReflect.Descriptor instead.
+func (*AnswerPromptResponse) Descriptor() ([]byte, []int) {
+	return file_interstellar_wormhole_v1_wormhole_proto_rawDescGZIP(), []int{15}
+}
 
 type LinkUp struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -1021,7 +1202,7 @@ type LinkUp struct {
 
 func (x *LinkUp) Reset() {
 	*x = LinkUp{}
-	mi := &file_interstellar_wormhole_v1_wormhole_proto_msgTypes[13]
+	mi := &file_interstellar_wormhole_v1_wormhole_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1033,7 +1214,7 @@ func (x *LinkUp) String() string {
 func (*LinkUp) ProtoMessage() {}
 
 func (x *LinkUp) ProtoReflect() protoreflect.Message {
-	mi := &file_interstellar_wormhole_v1_wormhole_proto_msgTypes[13]
+	mi := &file_interstellar_wormhole_v1_wormhole_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1046,7 +1227,7 @@ func (x *LinkUp) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LinkUp.ProtoReflect.Descriptor instead.
 func (*LinkUp) Descriptor() ([]byte, []int) {
-	return file_interstellar_wormhole_v1_wormhole_proto_rawDescGZIP(), []int{13}
+	return file_interstellar_wormhole_v1_wormhole_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *LinkUp) GetLink() *Link {
@@ -1067,7 +1248,7 @@ type LinkState struct {
 
 func (x *LinkState) Reset() {
 	*x = LinkState{}
-	mi := &file_interstellar_wormhole_v1_wormhole_proto_msgTypes[14]
+	mi := &file_interstellar_wormhole_v1_wormhole_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1079,7 +1260,7 @@ func (x *LinkState) String() string {
 func (*LinkState) ProtoMessage() {}
 
 func (x *LinkState) ProtoReflect() protoreflect.Message {
-	mi := &file_interstellar_wormhole_v1_wormhole_proto_msgTypes[14]
+	mi := &file_interstellar_wormhole_v1_wormhole_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1092,7 +1273,7 @@ func (x *LinkState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LinkState.ProtoReflect.Descriptor instead.
 func (*LinkState) Descriptor() ([]byte, []int) {
-	return file_interstellar_wormhole_v1_wormhole_proto_rawDescGZIP(), []int{14}
+	return file_interstellar_wormhole_v1_wormhole_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *LinkState) GetState() string {
@@ -1118,7 +1299,7 @@ type CloseLinkRequest struct {
 
 func (x *CloseLinkRequest) Reset() {
 	*x = CloseLinkRequest{}
-	mi := &file_interstellar_wormhole_v1_wormhole_proto_msgTypes[15]
+	mi := &file_interstellar_wormhole_v1_wormhole_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1130,7 +1311,7 @@ func (x *CloseLinkRequest) String() string {
 func (*CloseLinkRequest) ProtoMessage() {}
 
 func (x *CloseLinkRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_interstellar_wormhole_v1_wormhole_proto_msgTypes[15]
+	mi := &file_interstellar_wormhole_v1_wormhole_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1143,7 +1324,7 @@ func (x *CloseLinkRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CloseLinkRequest.ProtoReflect.Descriptor instead.
 func (*CloseLinkRequest) Descriptor() ([]byte, []int) {
-	return file_interstellar_wormhole_v1_wormhole_proto_rawDescGZIP(), []int{15}
+	return file_interstellar_wormhole_v1_wormhole_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *CloseLinkRequest) GetLinkId() string {
@@ -1161,7 +1342,7 @@ type CloseLinkResponse struct {
 
 func (x *CloseLinkResponse) Reset() {
 	*x = CloseLinkResponse{}
-	mi := &file_interstellar_wormhole_v1_wormhole_proto_msgTypes[16]
+	mi := &file_interstellar_wormhole_v1_wormhole_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1173,7 +1354,7 @@ func (x *CloseLinkResponse) String() string {
 func (*CloseLinkResponse) ProtoMessage() {}
 
 func (x *CloseLinkResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_interstellar_wormhole_v1_wormhole_proto_msgTypes[16]
+	mi := &file_interstellar_wormhole_v1_wormhole_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1186,7 +1367,7 @@ func (x *CloseLinkResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CloseLinkResponse.ProtoReflect.Descriptor instead.
 func (*CloseLinkResponse) Descriptor() ([]byte, []int) {
-	return file_interstellar_wormhole_v1_wormhole_proto_rawDescGZIP(), []int{16}
+	return file_interstellar_wormhole_v1_wormhole_proto_rawDescGZIP(), []int{19}
 }
 
 type HealthRequest struct {
@@ -1197,7 +1378,7 @@ type HealthRequest struct {
 
 func (x *HealthRequest) Reset() {
 	*x = HealthRequest{}
-	mi := &file_interstellar_wormhole_v1_wormhole_proto_msgTypes[17]
+	mi := &file_interstellar_wormhole_v1_wormhole_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1209,7 +1390,7 @@ func (x *HealthRequest) String() string {
 func (*HealthRequest) ProtoMessage() {}
 
 func (x *HealthRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_interstellar_wormhole_v1_wormhole_proto_msgTypes[17]
+	mi := &file_interstellar_wormhole_v1_wormhole_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1222,7 +1403,7 @@ func (x *HealthRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HealthRequest.ProtoReflect.Descriptor instead.
 func (*HealthRequest) Descriptor() ([]byte, []int) {
-	return file_interstellar_wormhole_v1_wormhole_proto_rawDescGZIP(), []int{17}
+	return file_interstellar_wormhole_v1_wormhole_proto_rawDescGZIP(), []int{20}
 }
 
 type HealthResponse struct {
@@ -1235,7 +1416,7 @@ type HealthResponse struct {
 
 func (x *HealthResponse) Reset() {
 	*x = HealthResponse{}
-	mi := &file_interstellar_wormhole_v1_wormhole_proto_msgTypes[18]
+	mi := &file_interstellar_wormhole_v1_wormhole_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1247,7 +1428,7 @@ func (x *HealthResponse) String() string {
 func (*HealthResponse) ProtoMessage() {}
 
 func (x *HealthResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_interstellar_wormhole_v1_wormhole_proto_msgTypes[18]
+	mi := &file_interstellar_wormhole_v1_wormhole_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1260,7 +1441,7 @@ func (x *HealthResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HealthResponse.ProtoReflect.Descriptor instead.
 func (*HealthResponse) Descriptor() ([]byte, []int) {
-	return file_interstellar_wormhole_v1_wormhole_proto_rawDescGZIP(), []int{18}
+	return file_interstellar_wormhole_v1_wormhole_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *HealthResponse) GetOk() bool {
@@ -1333,13 +1514,23 @@ const file_interstellar_wormhole_v1_wormhole_proto_rawDesc = "" +
 	"\tport_name\x18\x02 \x01(\tR\bportName\x12\x1f\n" +
 	"\vconfig_json\x18\x03 \x01(\tR\n" +
 	"configJson\x124\n" +
-	"\x05links\x18\x04 \x03(\v2\x1e.interstellar.wormhole.v1.LinkR\x05links\"\x8b\x02\n" +
+	"\x05links\x18\x04 \x03(\v2\x1e.interstellar.wormhole.v1.LinkR\x05links\"\xcc\x02\n" +
 	"\x10OpenLinkResponse\x122\n" +
 	"\x02up\x18\x01 \x01(\v2 .interstellar.wormhole.v1.LinkUpH\x00R\x02up\x12;\n" +
 	"\x05state\x18\x02 \x01(\v2#.interstellar.wormhole.v1.LinkStateH\x00R\x05state\x126\n" +
 	"\x03log\x18\x03 \x01(\v2\".interstellar.wormhole.v1.LogEventH\x00R\x03log\x12E\n" +
-	"\bprogress\x18\x04 \x01(\v2'.interstellar.wormhole.v1.ProgressEventH\x00R\bprogressB\a\n" +
-	"\x05event\"<\n" +
+	"\bprogress\x18\x04 \x01(\v2'.interstellar.wormhole.v1.ProgressEventH\x00R\bprogress\x12?\n" +
+	"\x06prompt\x18\x05 \x01(\v2%.interstellar.wormhole.v1.PromptEventH\x00R\x06promptB\a\n" +
+	"\x05event\"X\n" +
+	"\vPromptEvent\x12\x1b\n" +
+	"\tprompt_id\x18\x01 \x01(\tR\bpromptId\x12\x18\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage\x12\x12\n" +
+	"\x04echo\x18\x03 \x01(\bR\x04echo\"`\n" +
+	"\x13AnswerPromptRequest\x12\x1b\n" +
+	"\tprompt_id\x18\x01 \x01(\tR\bpromptId\x12\x16\n" +
+	"\x06answer\x18\x02 \x01(\tR\x06answer\x12\x14\n" +
+	"\x05error\x18\x03 \x01(\tR\x05error\"\x16\n" +
+	"\x14AnswerPromptResponse\"<\n" +
 	"\x06LinkUp\x122\n" +
 	"\x04link\x18\x01 \x01(\v2\x1e.interstellar.wormhole.v1.LinkR\x04link\";\n" +
 	"\tLinkState\x12\x14\n" +
@@ -1359,12 +1550,13 @@ const file_interstellar_wormhole_v1_wormhole_proto_rawDesc = "" +
 	"\x10CAPABILITY_WRITE\x10\x02\x12\x16\n" +
 	"\x12CAPABILITY_NETWORK\x10\x03\x12\x1a\n" +
 	"\x16CAPABILITY_EXEC_SCOPED\x10\x04\x12\x1d\n" +
-	"\x19CAPABILITY_EXEC_ARBITRARY\x10\x052\x81\x04\n" +
+	"\x19CAPABILITY_EXEC_ARBITRARY\x10\x052\xf0\x04\n" +
 	"\x0fWormholeService\x12a\n" +
 	"\bDescribe\x12).interstellar.wormhole.v1.DescribeRequest\x1a*.interstellar.wormhole.v1.DescribeResponse\x12c\n" +
 	"\bCallTool\x12).interstellar.wormhole.v1.CallToolRequest\x1a*.interstellar.wormhole.v1.CallToolResponse0\x01\x12c\n" +
 	"\bOpenLink\x12).interstellar.wormhole.v1.OpenLinkRequest\x1a*.interstellar.wormhole.v1.OpenLinkResponse0\x01\x12d\n" +
-	"\tCloseLink\x12*.interstellar.wormhole.v1.CloseLinkRequest\x1a+.interstellar.wormhole.v1.CloseLinkResponse\x12[\n" +
+	"\tCloseLink\x12*.interstellar.wormhole.v1.CloseLinkRequest\x1a+.interstellar.wormhole.v1.CloseLinkResponse\x12m\n" +
+	"\fAnswerPrompt\x12-.interstellar.wormhole.v1.AnswerPromptRequest\x1a..interstellar.wormhole.v1.AnswerPromptResponse\x12[\n" +
 	"\x06Health\x12'.interstellar.wormhole.v1.HealthRequest\x1a(.interstellar.wormhole.v1.HealthResponseBAZ?github.com/talhaHavadar/interstellar/gen/wormhole/v1;wormholev1b\x06proto3"
 
 var (
@@ -1380,28 +1572,31 @@ func file_interstellar_wormhole_v1_wormhole_proto_rawDescGZIP() []byte {
 }
 
 var file_interstellar_wormhole_v1_wormhole_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_interstellar_wormhole_v1_wormhole_proto_msgTypes = make([]protoimpl.MessageInfo, 19)
+var file_interstellar_wormhole_v1_wormhole_proto_msgTypes = make([]protoimpl.MessageInfo, 22)
 var file_interstellar_wormhole_v1_wormhole_proto_goTypes = []any{
-	(Capability)(0),           // 0: interstellar.wormhole.v1.Capability
-	(*DescribeRequest)(nil),   // 1: interstellar.wormhole.v1.DescribeRequest
-	(*DescribeResponse)(nil),  // 2: interstellar.wormhole.v1.DescribeResponse
-	(*Manifest)(nil),          // 3: interstellar.wormhole.v1.Manifest
-	(*ToolSpec)(nil),          // 4: interstellar.wormhole.v1.ToolSpec
-	(*PortSpec)(nil),          // 5: interstellar.wormhole.v1.PortSpec
-	(*Link)(nil),              // 6: interstellar.wormhole.v1.Link
-	(*CallToolRequest)(nil),   // 7: interstellar.wormhole.v1.CallToolRequest
-	(*CallToolResponse)(nil),  // 8: interstellar.wormhole.v1.CallToolResponse
-	(*LogEvent)(nil),          // 9: interstellar.wormhole.v1.LogEvent
-	(*ProgressEvent)(nil),     // 10: interstellar.wormhole.v1.ProgressEvent
-	(*ToolResult)(nil),        // 11: interstellar.wormhole.v1.ToolResult
-	(*OpenLinkRequest)(nil),   // 12: interstellar.wormhole.v1.OpenLinkRequest
-	(*OpenLinkResponse)(nil),  // 13: interstellar.wormhole.v1.OpenLinkResponse
-	(*LinkUp)(nil),            // 14: interstellar.wormhole.v1.LinkUp
-	(*LinkState)(nil),         // 15: interstellar.wormhole.v1.LinkState
-	(*CloseLinkRequest)(nil),  // 16: interstellar.wormhole.v1.CloseLinkRequest
-	(*CloseLinkResponse)(nil), // 17: interstellar.wormhole.v1.CloseLinkResponse
-	(*HealthRequest)(nil),     // 18: interstellar.wormhole.v1.HealthRequest
-	(*HealthResponse)(nil),    // 19: interstellar.wormhole.v1.HealthResponse
+	(Capability)(0),              // 0: interstellar.wormhole.v1.Capability
+	(*DescribeRequest)(nil),      // 1: interstellar.wormhole.v1.DescribeRequest
+	(*DescribeResponse)(nil),     // 2: interstellar.wormhole.v1.DescribeResponse
+	(*Manifest)(nil),             // 3: interstellar.wormhole.v1.Manifest
+	(*ToolSpec)(nil),             // 4: interstellar.wormhole.v1.ToolSpec
+	(*PortSpec)(nil),             // 5: interstellar.wormhole.v1.PortSpec
+	(*Link)(nil),                 // 6: interstellar.wormhole.v1.Link
+	(*CallToolRequest)(nil),      // 7: interstellar.wormhole.v1.CallToolRequest
+	(*CallToolResponse)(nil),     // 8: interstellar.wormhole.v1.CallToolResponse
+	(*LogEvent)(nil),             // 9: interstellar.wormhole.v1.LogEvent
+	(*ProgressEvent)(nil),        // 10: interstellar.wormhole.v1.ProgressEvent
+	(*ToolResult)(nil),           // 11: interstellar.wormhole.v1.ToolResult
+	(*OpenLinkRequest)(nil),      // 12: interstellar.wormhole.v1.OpenLinkRequest
+	(*OpenLinkResponse)(nil),     // 13: interstellar.wormhole.v1.OpenLinkResponse
+	(*PromptEvent)(nil),          // 14: interstellar.wormhole.v1.PromptEvent
+	(*AnswerPromptRequest)(nil),  // 15: interstellar.wormhole.v1.AnswerPromptRequest
+	(*AnswerPromptResponse)(nil), // 16: interstellar.wormhole.v1.AnswerPromptResponse
+	(*LinkUp)(nil),               // 17: interstellar.wormhole.v1.LinkUp
+	(*LinkState)(nil),            // 18: interstellar.wormhole.v1.LinkState
+	(*CloseLinkRequest)(nil),     // 19: interstellar.wormhole.v1.CloseLinkRequest
+	(*CloseLinkResponse)(nil),    // 20: interstellar.wormhole.v1.CloseLinkResponse
+	(*HealthRequest)(nil),        // 21: interstellar.wormhole.v1.HealthRequest
+	(*HealthResponse)(nil),       // 22: interstellar.wormhole.v1.HealthResponse
 }
 var file_interstellar_wormhole_v1_wormhole_proto_depIdxs = []int32{
 	3,  // 0: interstellar.wormhole.v1.DescribeResponse.manifest:type_name -> interstellar.wormhole.v1.Manifest
@@ -1414,26 +1609,29 @@ var file_interstellar_wormhole_v1_wormhole_proto_depIdxs = []int32{
 	10, // 7: interstellar.wormhole.v1.CallToolResponse.progress:type_name -> interstellar.wormhole.v1.ProgressEvent
 	11, // 8: interstellar.wormhole.v1.CallToolResponse.result:type_name -> interstellar.wormhole.v1.ToolResult
 	6,  // 9: interstellar.wormhole.v1.OpenLinkRequest.links:type_name -> interstellar.wormhole.v1.Link
-	14, // 10: interstellar.wormhole.v1.OpenLinkResponse.up:type_name -> interstellar.wormhole.v1.LinkUp
-	15, // 11: interstellar.wormhole.v1.OpenLinkResponse.state:type_name -> interstellar.wormhole.v1.LinkState
+	17, // 10: interstellar.wormhole.v1.OpenLinkResponse.up:type_name -> interstellar.wormhole.v1.LinkUp
+	18, // 11: interstellar.wormhole.v1.OpenLinkResponse.state:type_name -> interstellar.wormhole.v1.LinkState
 	9,  // 12: interstellar.wormhole.v1.OpenLinkResponse.log:type_name -> interstellar.wormhole.v1.LogEvent
 	10, // 13: interstellar.wormhole.v1.OpenLinkResponse.progress:type_name -> interstellar.wormhole.v1.ProgressEvent
-	6,  // 14: interstellar.wormhole.v1.LinkUp.link:type_name -> interstellar.wormhole.v1.Link
-	1,  // 15: interstellar.wormhole.v1.WormholeService.Describe:input_type -> interstellar.wormhole.v1.DescribeRequest
-	7,  // 16: interstellar.wormhole.v1.WormholeService.CallTool:input_type -> interstellar.wormhole.v1.CallToolRequest
-	12, // 17: interstellar.wormhole.v1.WormholeService.OpenLink:input_type -> interstellar.wormhole.v1.OpenLinkRequest
-	16, // 18: interstellar.wormhole.v1.WormholeService.CloseLink:input_type -> interstellar.wormhole.v1.CloseLinkRequest
-	18, // 19: interstellar.wormhole.v1.WormholeService.Health:input_type -> interstellar.wormhole.v1.HealthRequest
-	2,  // 20: interstellar.wormhole.v1.WormholeService.Describe:output_type -> interstellar.wormhole.v1.DescribeResponse
-	8,  // 21: interstellar.wormhole.v1.WormholeService.CallTool:output_type -> interstellar.wormhole.v1.CallToolResponse
-	13, // 22: interstellar.wormhole.v1.WormholeService.OpenLink:output_type -> interstellar.wormhole.v1.OpenLinkResponse
-	17, // 23: interstellar.wormhole.v1.WormholeService.CloseLink:output_type -> interstellar.wormhole.v1.CloseLinkResponse
-	19, // 24: interstellar.wormhole.v1.WormholeService.Health:output_type -> interstellar.wormhole.v1.HealthResponse
-	20, // [20:25] is the sub-list for method output_type
-	15, // [15:20] is the sub-list for method input_type
-	15, // [15:15] is the sub-list for extension type_name
-	15, // [15:15] is the sub-list for extension extendee
-	0,  // [0:15] is the sub-list for field type_name
+	14, // 14: interstellar.wormhole.v1.OpenLinkResponse.prompt:type_name -> interstellar.wormhole.v1.PromptEvent
+	6,  // 15: interstellar.wormhole.v1.LinkUp.link:type_name -> interstellar.wormhole.v1.Link
+	1,  // 16: interstellar.wormhole.v1.WormholeService.Describe:input_type -> interstellar.wormhole.v1.DescribeRequest
+	7,  // 17: interstellar.wormhole.v1.WormholeService.CallTool:input_type -> interstellar.wormhole.v1.CallToolRequest
+	12, // 18: interstellar.wormhole.v1.WormholeService.OpenLink:input_type -> interstellar.wormhole.v1.OpenLinkRequest
+	19, // 19: interstellar.wormhole.v1.WormholeService.CloseLink:input_type -> interstellar.wormhole.v1.CloseLinkRequest
+	15, // 20: interstellar.wormhole.v1.WormholeService.AnswerPrompt:input_type -> interstellar.wormhole.v1.AnswerPromptRequest
+	21, // 21: interstellar.wormhole.v1.WormholeService.Health:input_type -> interstellar.wormhole.v1.HealthRequest
+	2,  // 22: interstellar.wormhole.v1.WormholeService.Describe:output_type -> interstellar.wormhole.v1.DescribeResponse
+	8,  // 23: interstellar.wormhole.v1.WormholeService.CallTool:output_type -> interstellar.wormhole.v1.CallToolResponse
+	13, // 24: interstellar.wormhole.v1.WormholeService.OpenLink:output_type -> interstellar.wormhole.v1.OpenLinkResponse
+	20, // 25: interstellar.wormhole.v1.WormholeService.CloseLink:output_type -> interstellar.wormhole.v1.CloseLinkResponse
+	16, // 26: interstellar.wormhole.v1.WormholeService.AnswerPrompt:output_type -> interstellar.wormhole.v1.AnswerPromptResponse
+	22, // 27: interstellar.wormhole.v1.WormholeService.Health:output_type -> interstellar.wormhole.v1.HealthResponse
+	22, // [22:28] is the sub-list for method output_type
+	16, // [16:22] is the sub-list for method input_type
+	16, // [16:16] is the sub-list for extension type_name
+	16, // [16:16] is the sub-list for extension extendee
+	0,  // [0:16] is the sub-list for field type_name
 }
 
 func init() { file_interstellar_wormhole_v1_wormhole_proto_init() }
@@ -1451,6 +1649,7 @@ func file_interstellar_wormhole_v1_wormhole_proto_init() {
 		(*OpenLinkResponse_State)(nil),
 		(*OpenLinkResponse_Log)(nil),
 		(*OpenLinkResponse_Progress)(nil),
+		(*OpenLinkResponse_Prompt)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -1458,7 +1657,7 @@ func file_interstellar_wormhole_v1_wormhole_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_interstellar_wormhole_v1_wormhole_proto_rawDesc), len(file_interstellar_wormhole_v1_wormhole_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   19,
+			NumMessages:   22,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

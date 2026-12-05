@@ -5,6 +5,17 @@
 # you put authentication in front of the gateway.
 listen: "127.0.0.1:8420"
 
+# Base URL your browser uses to reach the gateway. The gateway puts it in the
+# links to the pages where you enter login codes, as for the 2fa-box target
+# below. Defaults to http://<listen>, with a wildcard host replaced by
+# 127.0.0.1. Set it when the two differ, for example a container that listens
+# on 0.0.0.0:8420 and that you reach on 127.0.0.1:8420.
+# public_url: "http://127.0.0.1:8420"
+
+# How long a login-code prompt waits for you before the connection attempt
+# fails. Keep it well under sshd's 120s LoginGraceTime. Default 60s.
+# challenge_timeout: 60s
+
 # Directory scanned for wormhole plugin executables at startup.
 wormhole_dir: "/var/lib/interstellar/wormholes"
 
@@ -40,6 +51,30 @@ targets:
     # connection (ssh's net port is optional).
     # via:
     #   net: corp-vpn
+
+  # A host that asks for a TOTP code after the key. The wormhole matches each
+  # keyboard-interactive question against `challenges`. An "interactive" answer
+  # asks you on a web page the gateway serves, and the agent never sees it. Ask
+  # the agent to call interstellar__connect at the start of a session, and set
+  # idle_timeout long enough that you rarely enter a code. A question that
+  # matches no rule fails the login, and a rejected answer is never retried.
+  # 2fa-box:
+  #   wormhole: ssh
+  #   port: target
+  #   idle_timeout: 30m
+  #   config:
+  #     host: box.example.com
+  #     user: ops
+  #     key_file: /etc/interstellar/keys/ops
+  #     known_hosts_file: /etc/interstellar/known_hosts
+  #     password_env: BOX_PW          # only needed for an "answer: password" rule
+  #     keepalive_interval_ms: 30000  # default; detects dead connections
+  #     challenges:
+  #       - prompt: "(?i)password"
+  #         answer: password
+  #       - prompt: "(?i)verification code"
+  #         answer: interactive
+  #       # also: answer: { static: "push" } or { static_env: SOME_VAR }
 
   # A WireGuard tunnel providing a network-context other targets route
   # through. Userspace (no root, no kernel interface); config_file is a

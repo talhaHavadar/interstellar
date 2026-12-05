@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -19,6 +20,7 @@ import (
 
 	wormholev1 "github.com/talhaHavadar/interstellar/gen/wormhole/v1"
 	"github.com/talhaHavadar/interstellar/internal/audit"
+	"github.com/talhaHavadar/interstellar/internal/auth"
 	"github.com/talhaHavadar/interstellar/internal/policy"
 	"github.com/talhaHavadar/interstellar/internal/registry"
 	"github.com/talhaHavadar/interstellar/internal/session"
@@ -44,6 +46,9 @@ type Options struct {
 	// (e.g. hermes-agent's 300 s httpx read) don't drop the connection during
 	// long-running tool calls that produce no client-visible progress.
 	KeepAlive time.Duration
+	// Auth serves interactive challenges (e.g. TOTP codes) wormholes raise
+	// while a link comes up. Nil disables page-based challenges.
+	Auth *auth.Broker
 }
 
 // New builds the MCP server over the loaded wormholes. Tools are hidden when
@@ -60,6 +65,7 @@ func New(version string, reg *registry.Registry, pol *policy.Engine, sess *sessi
 	})
 
 	byType := targetsByType(reg, sess)
+	flow := &authFlow{broker: opts.Auth, sess: sess, aud: aud}
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "interstellar__status",
@@ -69,6 +75,19 @@ func New(version string, reg *registry.Registry, pol *policy.Engine, sess *sessi
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
 		return nil, buildStatus(version, reg, pol, sess, byType), nil
+	})
+
+	type connectInput struct {
+		Target string `json:"target" jsonschema:"name of the target to connect, as listed by interstellar__status"`
+	}
+	mcp.AddTool(s, &mcp.Tool{
+		Name: "interstellar__connect",
+		Description: "Establish a target's link ahead of use and keep it warm for the target's idle timeout. " +
+			"Use it at the start of a work session for targets that need interactive authentication " +
+			"(e.g. a login code): the user is asked once, and later tool calls reuse the link.",
+		Annotations: &mcp.ToolAnnotations{IdempotentHint: true},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in connectInput) (*mcp.CallToolResult, any, error) {
+		return connectTool(ctx, req, in.Target, flow, aud)
 	})
 
 	for _, w := range reg.All() {
@@ -93,7 +112,7 @@ func New(version string, reg *registry.Registry, pol *policy.Engine, sess *sessi
 				Description: t.Description,
 				InputSchema: schema,
 				Annotations: annotationsFor(t),
-			}, callHandler(w, t, ports, pol, sess, aud, logger))
+			}, callHandler(w, t, ports, pol, flow, aud, logger))
 		}
 	}
 	return s
@@ -229,7 +248,7 @@ func findPort(ports []*wormholev1.PortSpec, name string) *wormholev1.PortSpec {
 
 // callHandler routes one tool call south: policy check, link resolution,
 // audit, gRPC stream to the wormhole, result back to the agent.
-func callHandler(w *registry.Wormhole, t *wormholev1.ToolSpec, ports []portArg, pol *policy.Engine, sess *session.Manager, aud *audit.Log, logger *slog.Logger) mcp.ToolHandler {
+func callHandler(w *registry.Wormhole, t *wormholev1.ToolSpec, ports []portArg, pol *policy.Engine, flow *authFlow, aud *audit.Log, logger *slog.Logger) mcp.ToolHandler {
 	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		callID := newCallID()
 		start := time.Now()
@@ -326,13 +345,10 @@ func callHandler(w *registry.Wormhole, t *wormholev1.ToolSpec, ports []portArg, 
 				releaseAll()
 				return finish(toolError(fmt.Sprintf("unknown target %q for %q; choose one of %v", targetName, p.argName, p.targets)), nil)
 			}
-			lease, err := sess.Acquire(ctx, targetName,
-				session.WithProgress(func(_ float64, message string) {
-					notifyProgress(message)
-				}))
+			lease, err := flow.acquire(ctx, req.Session, callID, targetName, notifyProgress)
 			if err != nil {
 				releaseAll()
-				return finish(toolError(fmt.Sprintf("connecting target %q: %v", targetName, err)), nil)
+				return finish(toolError(connectError(targetName, err)), nil)
 			}
 			leases = append(leases, lease)
 			if record.Targets == nil {
@@ -438,6 +454,14 @@ func callHandler(w *registry.Wormhole, t *wormholev1.ToolSpec, ports []portArg, 
 			Content: []mcp.Content{&mcp.TextContent{Text: result.ContentJson}},
 		}, nil)
 	}
+}
+
+func connectError(target string, err error) string {
+	var authErr *AuthRequiredError
+	if errors.As(err, &authErr) {
+		return authErr.Error()
+	}
+	return fmt.Sprintf("connecting target %q: %v", target, err)
 }
 
 func toolError(msg string) *mcp.CallToolResult {
