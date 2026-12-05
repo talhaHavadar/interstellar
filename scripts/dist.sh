@@ -8,13 +8,11 @@ version=${version#v}
 root=$(cd "$(dirname "$0")/.." && pwd)
 out=$(mkdir -p "${2:-$root/dist}" && cd "${2:-$root/dist}" && pwd)
 
-# Keep in sync with WORMHOLES in the Makefile and the Dockerfile.
-wormholes="echo local-exec ssh sysinfo uname mcp-stdio"
-
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 
 cd "$root"
+wormholes=$(go list -f '{{if eq .Name "main"}}{{base .Dir}}{{end}}' ./wormholes/*)
 for arch in amd64 arm64; do
   dir="$stage/$arch"
   mkdir -p "$dir/wormholes"
