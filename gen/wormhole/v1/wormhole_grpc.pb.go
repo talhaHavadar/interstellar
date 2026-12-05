@@ -19,11 +19,12 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	WormholeService_Describe_FullMethodName  = "/interstellar.wormhole.v1.WormholeService/Describe"
-	WormholeService_CallTool_FullMethodName  = "/interstellar.wormhole.v1.WormholeService/CallTool"
-	WormholeService_OpenLink_FullMethodName  = "/interstellar.wormhole.v1.WormholeService/OpenLink"
-	WormholeService_CloseLink_FullMethodName = "/interstellar.wormhole.v1.WormholeService/CloseLink"
-	WormholeService_Health_FullMethodName    = "/interstellar.wormhole.v1.WormholeService/Health"
+	WormholeService_Describe_FullMethodName     = "/interstellar.wormhole.v1.WormholeService/Describe"
+	WormholeService_CallTool_FullMethodName     = "/interstellar.wormhole.v1.WormholeService/CallTool"
+	WormholeService_OpenLink_FullMethodName     = "/interstellar.wormhole.v1.WormholeService/OpenLink"
+	WormholeService_CloseLink_FullMethodName    = "/interstellar.wormhole.v1.WormholeService/CloseLink"
+	WormholeService_AnswerPrompt_FullMethodName = "/interstellar.wormhole.v1.WormholeService/AnswerPrompt"
+	WormholeService_Health_FullMethodName       = "/interstellar.wormhole.v1.WormholeService/Health"
 )
 
 // WormholeServiceClient is the client API for WormholeService service.
@@ -50,6 +51,12 @@ type WormholeServiceClient interface {
 	OpenLink(ctx context.Context, in *OpenLinkRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[OpenLinkResponse], error)
 	// CloseLink tears down a link previously opened with OpenLink.
 	CloseLink(ctx context.Context, in *CloseLinkRequest, opts ...grpc.CallOption) (*CloseLinkResponse, error)
+	// AnswerPrompt delivers a human's answer to a PromptEvent the wormhole
+	// streamed on OpenLink while bringing a link up. Together they form the
+	// wormhole-to-core request path: the wormhole asks on the OpenLink stream,
+	// the core obtains the answer out of band and replies here. The answer
+	// never passes through the agent and is never written to the audit log.
+	AnswerPrompt(ctx context.Context, in *AnswerPromptRequest, opts ...grpc.CallOption) (*AnswerPromptResponse, error)
 	// Health reports liveness; the core polls it to detect wedged plugins.
 	Health(ctx context.Context, in *HealthRequest, opts ...grpc.CallOption) (*HealthResponse, error)
 }
@@ -120,6 +127,16 @@ func (c *wormholeServiceClient) CloseLink(ctx context.Context, in *CloseLinkRequ
 	return out, nil
 }
 
+func (c *wormholeServiceClient) AnswerPrompt(ctx context.Context, in *AnswerPromptRequest, opts ...grpc.CallOption) (*AnswerPromptResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AnswerPromptResponse)
+	err := c.cc.Invoke(ctx, WormholeService_AnswerPrompt_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *wormholeServiceClient) Health(ctx context.Context, in *HealthRequest, opts ...grpc.CallOption) (*HealthResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(HealthResponse)
@@ -154,6 +171,12 @@ type WormholeServiceServer interface {
 	OpenLink(*OpenLinkRequest, grpc.ServerStreamingServer[OpenLinkResponse]) error
 	// CloseLink tears down a link previously opened with OpenLink.
 	CloseLink(context.Context, *CloseLinkRequest) (*CloseLinkResponse, error)
+	// AnswerPrompt delivers a human's answer to a PromptEvent the wormhole
+	// streamed on OpenLink while bringing a link up. Together they form the
+	// wormhole-to-core request path: the wormhole asks on the OpenLink stream,
+	// the core obtains the answer out of band and replies here. The answer
+	// never passes through the agent and is never written to the audit log.
+	AnswerPrompt(context.Context, *AnswerPromptRequest) (*AnswerPromptResponse, error)
 	// Health reports liveness; the core polls it to detect wedged plugins.
 	Health(context.Context, *HealthRequest) (*HealthResponse, error)
 	mustEmbedUnimplementedWormholeServiceServer()
@@ -177,6 +200,9 @@ func (UnimplementedWormholeServiceServer) OpenLink(*OpenLinkRequest, grpc.Server
 }
 func (UnimplementedWormholeServiceServer) CloseLink(context.Context, *CloseLinkRequest) (*CloseLinkResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CloseLink not implemented")
+}
+func (UnimplementedWormholeServiceServer) AnswerPrompt(context.Context, *AnswerPromptRequest) (*AnswerPromptResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method AnswerPrompt not implemented")
 }
 func (UnimplementedWormholeServiceServer) Health(context.Context, *HealthRequest) (*HealthResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Health not implemented")
@@ -260,6 +286,24 @@ func _WormholeService_CloseLink_Handler(srv interface{}, ctx context.Context, de
 	return interceptor(ctx, in, info, handler)
 }
 
+func _WormholeService_AnswerPrompt_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AnswerPromptRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(WormholeServiceServer).AnswerPrompt(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: WormholeService_AnswerPrompt_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(WormholeServiceServer).AnswerPrompt(ctx, req.(*AnswerPromptRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _WormholeService_Health_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(HealthRequest)
 	if err := dec(in); err != nil {
@@ -292,6 +336,10 @@ var WormholeService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "CloseLink",
 			Handler:    _WormholeService_CloseLink_Handler,
+		},
+		{
+			MethodName: "AnswerPrompt",
+			Handler:    _WormholeService_AnswerPrompt_Handler,
 		},
 		{
 			MethodName: "Health",

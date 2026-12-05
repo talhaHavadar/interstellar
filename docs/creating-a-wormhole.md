@@ -142,6 +142,12 @@ w.Provide(
 )
 ```
 
+If bringing a link up needs a value only a person has, such as a login code,
+call `req.Prompt(ctx, wormhole.PromptRequest{Message: "Verification code:"})`
+from the handler. The core asks the user on a page it serves. The answer never
+reaches the agent or the audit log, and the wormhole must not log it either. The `ssh` wormhole's
+`interactive` challenges use this.
+
 The two port types have a matching SDK helper each, so a provider only writes
 the part that's actually specific to it:
 

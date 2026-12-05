@@ -18,6 +18,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/talhaHavadar/interstellar/internal/audit"
+	"github.com/talhaHavadar/interstellar/internal/auth"
 	"github.com/talhaHavadar/interstellar/internal/config"
 	"github.com/talhaHavadar/interstellar/internal/jev"
 	"github.com/talhaHavadar/interstellar/internal/mcpserver"
@@ -41,6 +42,7 @@ func run() error {
 	var (
 		configPath   = flag.String("config", "", "path to YAML config file")
 		listen       = flag.String("listen", "", "HTTP listen address for the MCP endpoint (overrides config)")
+		publicURL    = flag.String("public-url", "", "base URL users reach the HTTP listener at, for authentication pages (overrides config; default derived from --listen)")
 		stdio        = flag.Bool("stdio", false, "serve MCP over stdio instead of HTTP (for local agents)")
 		auditPath    = flag.String("audit-log", "", "path of the JSONL audit log (overrides config)")
 		mcpKeepAlive = flag.Duration("mcp-keepalive", 0, "interval between MCP session pings (0 = use config; disable with a negative value)")
@@ -68,6 +70,12 @@ func run() error {
 	}
 	if *listen != "" {
 		cfg.Listen = *listen
+	}
+	if *publicURL != "" {
+		cfg.PublicURL = *publicURL
+	}
+	if err := cfg.Validate(); err != nil {
+		return err
 	}
 	if *auditPath != "" {
 		cfg.AuditLog = *auditPath
@@ -134,8 +142,15 @@ func run() error {
 	sess := session.New(reg, logger, targets)
 	defer sess.Close()
 
+	var baseURL string
+	if !*stdio {
+		baseURL = cfg.BaseURL()
+	}
+	broker := auth.New(logger, baseURL, cfg.ChallengeTimeout)
+
 	server := mcpserver.New(version, reg, pol, sess, aud, logger, mcpserver.Options{
 		KeepAlive: cfg.MCPKeepAlive,
+		Auth:      broker,
 	})
 
 	if *stdio {
@@ -143,8 +158,10 @@ func run() error {
 		return server.Run(ctx, &mcp.StdioTransport{})
 	}
 
-	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil)
-	httpServer := &http.Server{Addr: cfg.Listen, Handler: handler}
+	mux := http.NewServeMux()
+	mux.Handle("/auth/", broker.Handler())
+	mux.Handle("/", mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil))
+	httpServer := &http.Server{Addr: cfg.Listen, Handler: mux}
 
 	errc := make(chan error, 1)
 	go func() {

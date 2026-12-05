@@ -25,6 +25,16 @@ no-config liveness check.
 | `config.yaml`        | your targets + policy (no secrets) — mounted read-only |
 | `.env.example`       | template for secrets; copy to `.env` (gitignored)      |
 
+## Login codes (2FA) over SSH
+
+An `ssh` target can ask you for a TOTP code. The commented `myserver-2fa`
+target in `config.yaml` is an example. The gateway gives you a link to a page
+it serves, and you type the code there. The code never goes to the agent.
+Inside the container the gateway listens on `0.0.0.0:8420` and builds the link
+as `http://127.0.0.1:8420/auth/...`, which matches the published port. If you
+publish a different port or use a reverse proxy, set `public_url` in
+`config.yaml`, or pass `--public-url=...`, to the address your browser uses.
+
 ## Security
 
 - **The HTTP endpoint has no authentication.** The compose file binds it to

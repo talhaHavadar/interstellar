@@ -28,6 +28,13 @@ service WormholeService {
   // CloseLink tears down a link previously opened with OpenLink.
   rpc CloseLink(CloseLinkRequest) returns (CloseLinkResponse);
 
+  // AnswerPrompt delivers a human's answer to a PromptEvent the wormhole
+  // streamed on OpenLink while bringing a link up. Together they form the
+  // wormhole-to-core request path: the wormhole asks on the OpenLink stream,
+  // the core obtains the answer out of band and replies here. The answer
+  // never passes through the agent and is never written to the audit log.
+  rpc AnswerPrompt(AnswerPromptRequest) returns (AnswerPromptResponse);
+
   // Health reports liveness; the core polls it to detect wedged plugins.
   rpc Health(HealthRequest) returns (HealthResponse);
 }
@@ -174,8 +181,32 @@ message OpenLinkResponse {
     // what it is waiting on instead of going silent.
     LogEvent log = 3;
     ProgressEvent progress = 4;
+    // The wormhole needs a human-supplied value (e.g. a TOTP code) to finish
+    // bringing the link up. The core answers with AnswerPrompt.
+    PromptEvent prompt = 5;
   }
 }
+
+// PromptEvent asks the core to obtain a value from a human.
+message PromptEvent {
+  // Identifier, unique per wormhole process, echoed in AnswerPrompt.
+  string prompt_id = 1;
+  // What is being asked, as the wormhole received it (e.g. the server's
+  // "Verification code:" question).
+  string message = 2;
+  // True when the answer may be shown while typing; false for secrets.
+  bool echo = 3;
+}
+
+message AnswerPromptRequest {
+  string prompt_id = 1;
+  string answer = 2;
+  // Non-empty when no answer could be obtained (timeout, declined). The
+  // wormhole fails the pending Prompt with this message.
+  string error = 3;
+}
+
+message AnswerPromptResponse {}
 
 message LinkUp {
   Link link = 1;

@@ -205,7 +205,27 @@ type LinkRequest struct {
 	// Links are upstream links this link should be established through.
 	Links []Link
 
-	emit func(*wormholev1.OpenLinkResponse) // nil-safe; serialized by the server
+	emit   func(*wormholev1.OpenLinkResponse) // nil-safe; serialized by the server
+	prompt func(ctx context.Context, emit func(*wormholev1.OpenLinkResponse), req PromptRequest) (string, error)
+}
+
+type PromptRequest struct {
+	Message string
+	// Echo allows the answer to be displayed while typing. Leave false for
+	// secrets.
+	Echo bool
+}
+
+// Prompt asks the core to get a value from a human and blocks until it
+// arrives, the core reports failure, or ctx ends. It is only available while
+// the link is being brought up. The core obtains the answer out of band, so
+// it never passes through the agent or the audit log; the wormhole must not
+// log it either.
+func (r *LinkRequest) Prompt(ctx context.Context, req PromptRequest) (string, error) {
+	if r.prompt == nil || r.emit == nil {
+		return "", fmt.Errorf("interactive prompts are not available")
+	}
+	return r.prompt(ctx, r.emit, req)
 }
 
 // Logf streams a log line on the OpenLink stream while the link is being

@@ -1,6 +1,11 @@
 # Interstellar gateway config for docker-compose.
 # Secrets (passwords, auth keys) come from the environment (.env), never here.
 # Full reference: ../../config.example.yaml
+# Base URL your browser uses to reach the gateway, for the pages where you
+# enter login codes. The container listens on 0.0.0.0:8420, which a browser
+# cannot open, so the default is http://127.0.0.1:8420. Set it if you publish a
+# different port or run behind a reverse proxy.
+# public_url: "http://127.0.0.1:8420"
 targets:
 # A machine reachable over SSH. Uncomment and fill in to expose the ssh
 # exec-endpoint, then sysinfo/uname can be routed to `myserver`.
@@ -18,6 +23,25 @@ targets:
 #     # key_file: /etc/interstellar/keys/ops
 #     # Host-key verification — mount a known_hosts file:
 #     known_hosts_file: /etc/interstellar/known_hosts
+# A host that needs a TOTP code after the key. You type the code on a page the
+# gateway serves at public_url, and the agent never sees it. Ask the agent to
+# call interstellar__connect once at the start of a session.
+#
+# myserver-2fa:
+#   wormhole: ssh
+#   port: target
+#   idle_timeout: 30m
+#   config:
+#     host: 10.0.0.6
+#     user: ops
+#     key_file: /etc/interstellar/keys/ops
+#     known_hosts_file: /etc/interstellar/known_hosts
+#     password_env: INTERSTELLAR_REMOTE_PASSWORD
+#     challenges:
+#       - prompt: "(?i)password"
+#         answer: password
+#       - prompt: "(?i)verification code"
+#         answer: interactive
 policy:
   # exec.arbitrary is denied by default; opt specific wormholes in here.
   deny_capabilities: [exec.arbitrary]

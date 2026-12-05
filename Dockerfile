@@ -9,7 +9,7 @@ RUN CGO_ENABLED=0 go build -ldflags "-X main.version=${VERSION}" -o /out/interst
 # Stage the runtime state directory (wormholes live here; the audit log and any
 # mounted config land here too) so it can be copied with the right owner.
 RUN mkdir -p /out/state/wormholes && \
-    for w in echo local-exec ssh sysinfo uname; do \
+    for w in echo local-exec ssh sysinfo uname mcp-stdio; do \
       CGO_ENABLED=0 go build -o /out/state/wormholes/$w ./wormholes/$w; \
     done
 

@@ -46,6 +46,33 @@ type AcquireOption func(*acquireOpts)
 
 type acquireOpts struct {
 	onProgress ProgressFunc
+	prompter   PromptFunc
+	detach     <-chan error
+}
+
+type PromptRequest struct {
+	Target  string
+	Message string
+	Echo    bool
+}
+
+type PromptFunc func(ctx context.Context, req PromptRequest) (string, error)
+
+// WithPrompter supplies the means to answer wormhole prompts raised while
+// this call brings the link up. Without it, prompts fail.
+func WithPrompter(fn PromptFunc) AcquireOption {
+	return func(o *acquireOpts) { o.prompter = fn }
+}
+
+// WithDetach lets the caller walk away from a bring-up that is waiting on a
+// human: when a value arrives on ch, Acquire returns that error immediately
+// while the bring-up keeps running in the background. The finished link is
+// left warm for its idle timeout, so a retried Acquire reuses it. Callers
+// that arrive in the meantime get the same error, unless it implements
+// Stale() bool and reports true (the human step is done), in which case they
+// wait for the bring-up.
+func WithDetach(ch <-chan error) AcquireOption {
+	return func(o *acquireOpts) { o.detach = ch }
 }
 
 // WithProgress subscribes a callback to bring-up progress for the acquired
@@ -102,7 +129,9 @@ type linkState struct {
 	cancel   context.CancelFunc // ends the OpenLink stream
 	upstream []*Lease           // leases held on `via` targets
 	timer    *time.Timer        // idle teardown timer; nil when refs > 0
+	expires  time.Time          // when the idle timer fires; zero while held
 	dead     bool               // link failed or was torn down
+	authErr  error              // set while a detached bring-up awaits a human
 
 	// Bring-up progress fan-out. progressSubs is the live set of waiters;
 	// runLink (and the heartbeat) fire each registered callback for every
@@ -197,6 +226,39 @@ func (m *Manager) IsLive(targetName string) bool {
 	return ok && !ls.dead && ls.link != nil
 }
 
+type LinkInfo struct {
+	Live        bool
+	Connecting  bool
+	IdleTimeout time.Duration
+	// IdleExpires is when the idle timer tears the link down; zero while the
+	// link is held by a call or not live.
+	IdleExpires time.Time
+}
+
+func (m *Manager) Info(targetName string) LinkInfo {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	info := LinkInfo{IdleTimeout: idleFor(m.targets[targetName])}
+	ls, ok := m.links[targetName]
+	if !ok || ls.dead {
+		return info
+	}
+	if ls.link == nil {
+		info.Connecting = true
+		return info
+	}
+	info.Live = true
+	info.IdleExpires = ls.expires
+	return info
+}
+
+func idleFor(t Target) time.Duration {
+	if t.IdleTimeout > 0 {
+		return t.IdleTimeout
+	}
+	return defaultIdleTimeout
+}
+
 // Acquire brings up (or reuses) the named target's link and returns a lease.
 // Concurrent acquisitions of the same target share one link. Pass
 // WithProgress to receive bring-up progress events; the subscription ends
@@ -224,8 +286,33 @@ func (m *Manager) Acquire(ctx context.Context, targetName string, opts ...Acquir
 			}
 			m.mu.Unlock()
 
-			m.setup(ctx, ls, ao.onProgress)
-			<-ls.ready
+			setupCtx, cancelSetup := context.WithCancel(context.WithoutCancel(ctx))
+			go m.setup(setupCtx, ls, &ao)
+
+			var abort error
+			select {
+			case <-ls.ready:
+			case abort = <-ao.detach:
+				m.mu.Lock()
+				select {
+				case <-ls.ready:
+					abort = nil
+				default:
+					ls.authErr = abort
+				}
+				m.mu.Unlock()
+			case <-ctx.Done():
+				abort = ctx.Err()
+				cancelSetup()
+			}
+			if abort != nil {
+				m.mu.Lock()
+				ls.removeSub(subID)
+				m.mu.Unlock()
+				m.releaseWhenReady(ls, cancelSetup)
+				return nil, abort
+			}
+			cancelSetup()
 
 			m.mu.Lock()
 			ls.removeSub(subID)
@@ -244,10 +331,16 @@ func (m *Manager) Acquire(ctx context.Context, targetName string, opts ...Acquir
 			m.mu.Unlock()
 			continue
 		}
+		if ls.authErr != nil && !isStale(ls.authErr) {
+			err := ls.authErr
+			m.mu.Unlock()
+			return nil, err
+		}
 		ls.refs++
 		if ls.timer != nil {
 			ls.timer.Stop()
 			ls.timer = nil
+			ls.expires = time.Time{}
 		}
 		// If the link is still coming up, join the fan-out and grab the
 		// last-known progress so the caller's client sees activity
@@ -268,7 +361,21 @@ func (m *Manager) Acquire(ctx context.Context, targetName string, opts ...Acquir
 			ao.onProgress(primer.fraction, primer.message)
 		}
 
-		<-ready
+		select {
+		case <-ready:
+		case err := <-ao.detach:
+			m.mu.Lock()
+			ls.removeSub(subID)
+			m.mu.Unlock()
+			m.releaseWhenReady(ls, nil)
+			return nil, err
+		case <-ctx.Done():
+			m.mu.Lock()
+			ls.removeSub(subID)
+			m.mu.Unlock()
+			m.releaseWhenReady(ls, nil)
+			return nil, ctx.Err()
+		}
 		m.mu.Lock()
 		ls.removeSub(subID)
 		err := ls.err
@@ -276,8 +383,6 @@ func (m *Manager) Acquire(ctx context.Context, targetName string, opts ...Acquir
 		dead := ls.dead
 		m.mu.Unlock()
 		if err != nil || dead {
-			// Setup failed after we joined; undo our ref and report.
-			m.release(targetName)
 			if err == nil {
 				err = fmt.Errorf("target %q link is unavailable", targetName)
 			}
@@ -287,12 +392,32 @@ func (m *Manager) Acquire(ctx context.Context, targetName string, opts ...Acquir
 	}
 }
 
+func isStale(err error) bool {
+	s, ok := err.(interface{ Stale() bool })
+	return ok && s.Stale()
+}
+
+func (m *Manager) releaseWhenReady(ls *linkState, done func()) {
+	go func() {
+		<-ls.ready
+		if done != nil {
+			done()
+		}
+		m.mu.Lock()
+		failed := ls.err != nil
+		m.mu.Unlock()
+		if !failed {
+			m.release(ls.target.Name)
+		}
+	}()
+}
+
 // setup establishes the link for ls and closes ls.ready. On failure it marks
 // the state dead so Acquire reports the error and the entry is dropped.
 // onProgress, if non-nil, is forwarded to upstream `via` Acquire calls so
 // the original caller sees their bring-up too (prefixed with target name).
-func (m *Manager) setup(ctx context.Context, ls *linkState, onProgress ProgressFunc) {
-	link, cancel, upstream, err := m.open(ctx, ls.target, onProgress)
+func (m *Manager) setup(ctx context.Context, ls *linkState, ao *acquireOpts) {
+	link, cancel, upstream, err := m.open(ctx, ls.target, ao)
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -305,12 +430,13 @@ func (m *Manager) setup(ctx context.Context, ls *linkState, onProgress ProgressF
 		ls.cancel = cancel
 		ls.upstream = upstream
 	}
+	ls.authErr = nil
 	close(ls.ready)
 }
 
 // open brings a target's link up: it acquires upstream `via` leases, calls
 // OpenLink on the providing wormhole, and waits for the link to come up.
-func (m *Manager) open(ctx context.Context, target Target, onProgress ProgressFunc) (*wormholev1.Link, context.CancelFunc, []*Lease, error) {
+func (m *Manager) open(ctx context.Context, target Target, ao *acquireOpts) (*wormholev1.Link, context.CancelFunc, []*Lease, error) {
 	wh, ok := m.reg.Get(target.Wormhole)
 	if !ok {
 		return nil, nil, nil, fmt.Errorf("target %q: wormhole %q is not loaded", target.Name, target.Wormhole)
@@ -325,8 +451,11 @@ func (m *Manager) open(ctx context.Context, target Target, onProgress ProgressFu
 	}
 	for reqPort, upTarget := range target.Via {
 		var upOpts []AcquireOption
-		if onProgress != nil {
-			upOpts = append(upOpts, WithProgress(prefixProgress(onProgress, upTarget)))
+		if ao.onProgress != nil {
+			upOpts = append(upOpts, WithProgress(prefixProgress(ao.onProgress, upTarget)))
+		}
+		if ao.prompter != nil {
+			upOpts = append(upOpts, WithPrompter(ao.prompter))
 		}
 		lease, err := m.Acquire(ctx, upTarget, upOpts...)
 		if err != nil {
@@ -356,13 +485,21 @@ func (m *Manager) open(ctx context.Context, target Target, onProgress ProgressFu
 		return nil, nil, nil, fmt.Errorf("target %q: opening link: %w", target.Name, err)
 	}
 
-	ready := make(chan openResult, 1)
-	go m.runLink(target.Name, stream, ready)
-
 	openTimeout := target.OpenTimeout
 	if openTimeout <= 0 {
 		openTimeout = defaultOpenTimeout
 	}
+	clock := newPausableTimer(openTimeout)
+	defer clock.stop()
+
+	ready := make(chan openResult, 1)
+	go m.runLink(target.Name, stream, ready, func(ev *wormholev1.PromptEvent) {
+		clock.pause()
+		go func() {
+			defer clock.resume()
+			m.answerPrompt(linkCtx, wh, target.Name, ao.prompter, ev)
+		}()
+	})
 	select {
 	case res := <-ready:
 		if res.err != nil {
@@ -372,7 +509,7 @@ func (m *Manager) open(ctx context.Context, target Target, onProgress ProgressFu
 		}
 		m.logger.Info("link up", "target", target.Name, "wormhole", target.Wormhole, "port", target.Port, "link_id", linkID)
 		return res.link, cancel, upstream, nil
-	case <-time.After(openTimeout):
+	case <-clock.fired:
 		cancel()
 		release()
 		return nil, nil, nil, fmt.Errorf("target %q: timed out after %s waiting for link to come up", target.Name, openTimeout)
@@ -381,6 +518,58 @@ func (m *Manager) open(ctx context.Context, target Target, onProgress ProgressFu
 		release()
 		return nil, nil, nil, ctx.Err()
 	}
+}
+
+type pausableTimer struct {
+	mu        sync.Mutex
+	timer     *time.Timer
+	remaining time.Duration
+	started   time.Time
+	paused    int
+	done      bool
+	fired     chan struct{}
+	fireOnce  sync.Once
+}
+
+func newPausableTimer(d time.Duration) *pausableTimer {
+	t := &pausableTimer{remaining: d, started: time.Now(), fired: make(chan struct{})}
+	t.timer = time.AfterFunc(d, t.fire)
+	return t
+}
+
+func (t *pausableTimer) fire() { t.fireOnce.Do(func() { close(t.fired) }) }
+
+func (t *pausableTimer) pause() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.done {
+		return
+	}
+	if t.paused++; t.paused == 1 && t.timer.Stop() {
+		t.remaining -= time.Since(t.started)
+	}
+}
+
+func (t *pausableTimer) resume() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.done {
+		return
+	}
+	if t.paused--; t.paused == 0 {
+		if t.remaining < time.Second {
+			t.remaining = time.Second
+		}
+		t.started = time.Now()
+		t.timer = time.AfterFunc(t.remaining, t.fire)
+	}
+}
+
+func (t *pausableTimer) stop() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.done = true
+	t.timer.Stop()
 }
 
 type openResult struct {
@@ -394,7 +583,7 @@ type openResult struct {
 // heartbeat that re-fires the last event so silent wormholes (e.g. a
 // testflinger reservation waiting on a real machine) don't let waiting MCP
 // clients hit their per-call timeout.
-func (m *Manager) runLink(targetName string, stream grpc_OpenLinkClient, ready chan<- openResult) {
+func (m *Manager) runLink(targetName string, stream grpc_OpenLinkClient, ready chan<- openResult, onPrompt func(*wormholev1.PromptEvent)) {
 	stopHeartbeat := make(chan struct{})
 	var heartbeatOnce sync.Once
 	stop := func() { heartbeatOnce.Do(func() { close(stopHeartbeat) }) }
@@ -425,6 +614,8 @@ func (m *Manager) runLink(targetName string, stream grpc_OpenLinkClient, ready c
 				}
 				return
 			}
+		case *wormholev1.OpenLinkResponse_Prompt:
+			onPrompt(e.Prompt)
 		case *wormholev1.OpenLinkResponse_Log:
 			m.logger.Info("link log", "target", targetName, "level", e.Log.Level, "message", e.Log.Message)
 		case *wormholev1.OpenLinkResponse_Progress:
@@ -434,6 +625,22 @@ func (m *Manager) runLink(targetName string, stream grpc_OpenLinkClient, ready c
 				m.fanoutProgress(targetName, e.Progress.Fraction, e.Progress.Message)
 			}
 		}
+	}
+}
+
+func (m *Manager) answerPrompt(ctx context.Context, wh *registry.Wormhole, targetName string, prompter PromptFunc, ev *wormholev1.PromptEvent) {
+	resp := &wormholev1.AnswerPromptRequest{PromptId: ev.PromptId}
+	if prompter == nil {
+		resp.Error = "interactive authentication is not available for this call"
+	} else if answer, err := prompter(ctx, PromptRequest{Target: targetName, Message: ev.Message, Echo: ev.Echo}); err != nil {
+		resp.Error = err.Error()
+	} else {
+		resp.Answer = answer
+	}
+	rctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
+	defer cancel()
+	if _, err := wh.Client.AnswerPrompt(rctx, resp); err != nil {
+		m.logger.Debug("delivering prompt answer", "target", targetName, "error", err)
 	}
 }
 
@@ -529,10 +736,8 @@ func (m *Manager) release(targetName string) {
 		m.mu.Unlock()
 		return
 	}
-	idle := ls.target.IdleTimeout
-	if idle <= 0 {
-		idle = defaultIdleTimeout
-	}
+	idle := idleFor(ls.target)
+	ls.expires = time.Now().Add(idle)
 	ls.timer = time.AfterFunc(idle, func() { m.idleTeardown(targetName) })
 	m.mu.Unlock()
 }

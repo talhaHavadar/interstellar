@@ -18,7 +18,8 @@ agent as `<wormhole>__<tool>` with its JSON Schema forwarded verbatim, plus
 MCP annotations derived from the tool's declared capabilities (a read-only
 tool carries `readOnlyHint`). One built-in tool, `interstellar__status`,
 describes the gateway itself — including tools *hidden* by policy and the
-reason, so the agent's view is never silently incomplete.
+reason, so the agent's view is never silently incomplete, and the link state of
+each target. `interstellar__connect` establishes a target's link ahead of use.
 
 ## South side: wormhole plugins
 
@@ -29,6 +30,11 @@ A wormhole is a separate executable, launched and supervised by the core
 - `Describe` returns the manifest: identity, tools, ports.
 - `CallTool` executes a tool, streaming logs and progress before the result.
 - `OpenLink`/`CloseLink` manage links on the wormhole's provided ports.
+  While a link comes up, the wormhole can stream a `PromptEvent` that asks for
+  a value only a person has, such as a login code. The core gets the value from
+  the user on a page it serves and sends it back with `AnswerPrompt`. The value
+  never passes through the agent.
+  See [design/ssh-interactive-auth.md](design/ssh-interactive-auth.md).
 
 Process isolation is the point: a crashed or compromised wormhole doesn't
 take the gateway with it, and each plugin can be sandboxed independently.

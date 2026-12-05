@@ -4,6 +4,8 @@ package config
 import (
 	"bytes"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"time"
 
@@ -18,6 +20,16 @@ type Config struct {
 	// to loopback; bind a routable address deliberately (and put auth in
 	// front of it) when exposing the gateway beyond the host.
 	Listen string `yaml:"listen"`
+	// PublicURL is the base URL users reach this gateway's HTTP listener at,
+	// used for the interactive authentication pages it serves. Set it when
+	// that differs from Listen (e.g. a container bound to 0.0.0.0:8420 that
+	// users reach on http://127.0.0.1:8420). Defaults to http://<Listen>, with
+	// a wildcard host replaced by 127.0.0.1.
+	PublicURL string `yaml:"public_url"`
+	// ChallengeTimeout is how long an interactive authentication challenge
+	// (e.g. a TOTP code) waits for the user before the link bring-up fails.
+	// Keep it well under the remote side's login grace time (sshd: 120s).
+	ChallengeTimeout time.Duration `yaml:"challenge_timeout"`
 	// WormholeDir is scanned for wormhole plugin executables at startup.
 	WormholeDir string `yaml:"wormhole_dir"`
 	// AuditLog is the JSONL file every tool call is appended to.
@@ -74,13 +86,27 @@ func (t Target) IsVisible() bool { return t.Visible == nil || *t.Visible }
 
 // reservedConfigKeys are target-level field names that must not appear inside
 // a target's `config:` block. Catching them turns a silent misindentation
-// (e.g. `via` nested under `config`) into a clear startup error.
-var reservedConfigKeys = []string{"via", "wormhole", "port", "idle_timeout", "open_timeout", "visible"}
+var reservedConfigKeys = []string{"via", "wormhole", "idle_timeout", "open_timeout", "visible"}
 
 // Validate checks the configuration for structural mistakes that YAML itself
 // won't catch — chiefly target-level keys accidentally nested under config.
 func (c *Config) Validate() error {
+	if c.PublicURL != "" {
+		u, err := url.Parse(c.PublicURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("public_url %q must be an http(s) URL such as http://127.0.0.1:8420", c.PublicURL)
+		}
+	}
+	if c.ChallengeTimeout < 0 {
+		return fmt.Errorf("challenge_timeout must not be negative")
+	}
 	for name, t := range c.Targets {
+		if t.IdleTimeout < 0 {
+			return fmt.Errorf("target %q: idle_timeout must not be negative", name)
+		}
+		if t.OpenTimeout < 0 {
+			return fmt.Errorf("target %q: open_timeout must not be negative", name)
+		}
 		for _, key := range reservedConfigKeys {
 			if _, ok := t.Config[key]; ok {
 				return fmt.Errorf("target %q: %q is a target-level field but is nested under config "+
@@ -122,4 +148,18 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("config %s: %w", path, err)
 	}
 	return cfg, nil
+}
+
+func (c *Config) BaseURL() string {
+	if c.PublicURL != "" {
+		return c.PublicURL
+	}
+	host, port, err := net.SplitHostPort(c.Listen)
+	if err != nil {
+		return "http://" + c.Listen
+	}
+	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port)
 }
