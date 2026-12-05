@@ -88,3 +88,33 @@ jobs:
           sbom: true
           cache-from: type=gha
           cache-to: type=gha,mode=max
+  # Tag pushes only. Creates the release if missing and attaches the tarballs.
+  release:
+    if: github.ref_type == 'tag'
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build tarballs
+        run: make dist VERSION="${TAG#v}"
+      - name: Create or update release
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            args=(--title "$TAG" --verify-tag --generate-notes)
+            if [[ "$TAG" == v0.* || "$TAG" == *-* ]]; then
+              args+=(--prerelease)
+            fi
+            gh release create "$TAG" "${args[@]}"
+          fi
+          gh release upload "$TAG" dist/*.tar.gz dist/SHA256SUMS --clobber
