@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -190,8 +191,41 @@ func socksDialer(socketPath string) (dialer, error) {
 		return nil, fmt.Errorf("SOCKS5 dialer does not support contexts")
 	}
 	return func(ctx context.Context, addr string) (net.Conn, error) {
-		return cd.DialContext(ctx, "tcp", addr)
+		conn, err := cd.DialContext(ctx, "tcp", addr)
+		if err != nil && strings.Contains(err.Error(), "not allowed by ruleset") {
+			return nil, fmt.Errorf("jump host refused TCP forwarding to %s", addr)
+		}
+		return conn, err
 	}, nil
+}
+
+func forwardDialer(client *ssh.Client) wormhole.DialFunc {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		type result struct {
+			conn net.Conn
+			err  error
+		}
+		done := make(chan result, 1)
+		go func() {
+			c, err := client.Dial(network, addr)
+			done <- result{c, err}
+		}()
+		select {
+		case r := <-done:
+			var oce *ssh.OpenChannelError
+			if errors.As(r.err, &oce) && oce.Reason == ssh.Prohibited {
+				return nil, fmt.Errorf("jump host refused TCP forwarding to %s: %w: %w", addr, wormhole.ErrNotAllowed, r.err)
+			}
+			return r.conn, r.err
+		case <-ctx.Done():
+			go func() {
+				if r := <-done; r.conn != nil {
+					r.conn.Close()
+				}
+			}()
+			return nil, ctx.Err()
+		}
+	}
 }
 
 func connect(ctx context.Context, cfg *sshConfig, dial dialer) (*ssh.Client, error) {

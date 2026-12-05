@@ -52,7 +52,7 @@ them:
 
 | Port type         | Descriptor                  | Providers                  |
 |-------------------|-----------------------------|----------------------------|
-| `network-context` | SOCKS5 dialer socket path   | `wireguard`, `tailscale`   |
+| `network-context` | SOCKS5 dialer socket path   | `wireguard`, `tailscale`, `ssh` (port `jump`) |
 | `exec-endpoint`   | gRPC exec service address   | `local-exec`, `ssh`        |
 
 A `network-context` provider is just a userspace dialer behind a SOCKS5
@@ -66,7 +66,9 @@ which kind of tunnel is behind it.
 
 The shipping picture: `sysinfo` requires an `exec-endpoint`; `ssh` and
 `local-exec` provide one; `ssh` optionally requires a `network-context` for
-routing through a tunnel. An admin defines **targets** in config — named
+routing through a tunnel. Its `jump` port provides a `network-context`, so one
+ssh target can route through another, as described in
+[design/ssh-jump-host.md](design/ssh-jump-host.md). An admin defines **targets** in config — named
 bindings of a wormhole's provided port to its configuration (SSH host/user/
 key, VPN profile), optionally chained through other targets with `via`.
 
