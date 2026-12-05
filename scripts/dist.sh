@@ -12,7 +12,7 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 
 cd "$root"
-wormholes=$(go list -f '{{if eq .Name "main"}}{{base .Dir}}{{end}}' ./wormholes/*)
+wormholes=$(go list -f '{{if eq .Name "main"}}{{.Dir}}{{end}}' ./wormholes/* | xargs -n1 basename)
 for arch in amd64 arm64; do
   dir="$stage/$arch"
   mkdir -p "$dir/wormholes"
