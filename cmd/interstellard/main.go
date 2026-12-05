@@ -45,7 +45,7 @@ func run() error {
 		publicURL    = flag.String("public-url", "", "base URL users reach the HTTP listener at, for authentication pages (overrides config; default derived from --listen)")
 		stdio        = flag.Bool("stdio", false, "serve MCP over stdio instead of HTTP (for local agents)")
 		auditPath    = flag.String("audit-log", "", "path of the JSONL audit log (overrides config)")
-		mcpKeepAlive = flag.Duration("mcp-keepalive", 0, "interval between MCP session pings (0 = use config; disable with a negative value)")
+		mcpKeepAlive = flag.Duration("mcp-keepalive", 0, "HTTP: idle interval for SSE keep-alive comments on response streams (0 = use config; disable with a negative value). stdio: interval for MCP pings to clients older than protocol 2026-07-28; off unless set here")
 		showVersion  = flag.Bool("version", false, "print version and exit")
 	)
 	flag.Func("wormhole-dir", "directory of wormhole plugin executables; repeat to load from several (overrides config)",
@@ -81,7 +81,7 @@ func run() error {
 		cfg.AuditLog = *auditPath
 	}
 	// A negative flag value ("--mcp-keepalive=-1s") is the explicit way to
-	// disable pings; a zero value leaves the config default in place.
+	// disable the keep-alive; a zero value leaves the config default in place.
 	if *mcpKeepAlive < 0 {
 		cfg.MCPKeepAlive = 0
 	} else if *mcpKeepAlive > 0 {
@@ -149,18 +149,33 @@ func run() error {
 	broker := auth.New(logger, baseURL, cfg.ChallengeTimeout)
 
 	server := mcpserver.New(version, reg, pol, sess, aud, logger, mcpserver.Options{
-		KeepAlive: cfg.MCPKeepAlive,
-		Auth:      broker,
+		Auth: broker,
 	})
 
 	if *stdio {
 		logger.Info("serving MCP over stdio", "version", version)
-		return server.Run(ctx, &mcp.StdioTransport{})
+		ss, err := server.Connect(ctx, &mcp.StdioTransport{}, nil)
+		if err != nil {
+			return err
+		}
+		if *mcpKeepAlive > 0 {
+			mcpserver.PingLegacySession(ss, *mcpKeepAlive)
+		}
+		closed := make(chan struct{})
+		defer close(closed)
+		go func() {
+			select {
+			case <-ctx.Done():
+				_ = ss.Close()
+			case <-closed:
+			}
+		}()
+		return ss.Wait()
 	}
 
 	mux := http.NewServeMux()
 	mux.Handle("/auth/", broker.Handler())
-	mux.Handle("/", mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil))
+	mux.Handle("/", mcpserver.HTTPHandler(server, cfg.MCPKeepAlive))
 	httpServer := &http.Server{Addr: cfg.Listen, Handler: mux}
 
 	errc := make(chan error, 1)
