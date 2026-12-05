@@ -51,5 +51,9 @@ gen-check:
 		exit 1; \
 	fi
 
+# Release tarballs and SHA256SUMS in dist/: make dist VERSION=<semver>
+dist:
+	scripts/dist.sh $(VERSION) dist
+
 clean:
-	rm -rf bin
+	rm -rf bin dist
