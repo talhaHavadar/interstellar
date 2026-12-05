@@ -34,14 +34,15 @@ type Config struct {
 	WormholeDir string `yaml:"wormhole_dir"`
 	// AuditLog is the JSONL file every tool call is appended to.
 	AuditLog string `yaml:"audit_log"`
-	// MCPKeepAlive is the interval between server-initiated MCP ping requests
-	// on each open session. Real bytes on the SSE stream keep client-side
-	// idle read timeouts from firing during long-running tool calls (e.g. a
-	// 10-minute Debian package review) that would otherwise leave the stream
-	// silent — clients don't get progress notifications unless they opt in
-	// with a progressToken, so the server-side ping is what actually
-	// guarantees liveness on the wire. Zero disables pings; a client that
-	// doesn't respond to a ping has its session force-closed by the go-sdk.
+	// MCPKeepAlive is the idle interval after which the HTTP listener writes
+	// an SSE comment line to an open response stream. The bytes keep client
+	// idle read timeouts (e.g. hermes-agent's 300 s httpx read) from firing
+	// during long tool calls that would otherwise leave the stream silent.
+	// Comment lines are valid in every protocol version, unlike MCP ping
+	// requests, which clients on 2026-07-28 or later do not serve and drop
+	// the connection over. The gateway therefore never pings in HTTP mode.
+	// Zero disables the comments. Stdio ignores this setting: a local pipe has
+	// no idle timeout, and pings there are off unless --mcp-keepalive is set.
 	MCPKeepAlive time.Duration `yaml:"mcp_keepalive"`
 	// Targets are admin-defined endpoints a tool can be pointed at: each
 	// binds a wormhole's provided port to a configuration, optionally

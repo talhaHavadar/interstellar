@@ -40,12 +40,6 @@ type portArg struct {
 // Options tunes the MCP server we build. Zero values fall back to sensible
 // defaults.
 type Options struct {
-	// KeepAlive is the interval between server-initiated MCP pings on each
-	// open session. Non-zero enables the go-sdk keepalive; the pings put real
-	// bytes on the SSE stream so that clients with short idle read timeouts
-	// (e.g. hermes-agent's 300 s httpx read) don't drop the connection during
-	// long-running tool calls that produce no client-visible progress.
-	KeepAlive time.Duration
 	// Auth serves interactive challenges (e.g. TOTP codes) wormholes raise
 	// while a link comes up. Nil disables page-based challenges.
 	Auth *auth.Broker
@@ -60,9 +54,7 @@ func New(version string, reg *registry.Registry, pol *policy.Engine, sess *sessi
 		Name:    "interstellar",
 		Title:   "Interstellar",
 		Version: version,
-	}, &mcp.ServerOptions{
-		KeepAlive: opts.KeepAlive,
-	})
+	}, nil)
 
 	byType := targetsByType(reg, sess)
 	flow := &authFlow{broker: opts.Auth, sess: sess, aud: aud}
@@ -270,10 +262,7 @@ func callHandler(w *registry.Wormhole, t *wormholev1.ToolSpec, ports []portArg, 
 			effectiveToken = "interstellar-call-" + callID
 		}
 		var progressSeq float64
-		// notifyProgress relays one event up to the MCP client. It also
-		// serves as our SSE-keepalive on the tool-call response stream:
-		// the go-sdk's server-side KeepAlive puts pings on the standalone
-		// SSE stream, not on this per-request stream, so we do it here.
+		// notifyProgress relays one event up to the MCP client.
 		notifyProgress := func(message string) {
 			progressSeq++
 			_ = req.Session.NotifyProgress(ctx, &mcp.ProgressNotificationParams{

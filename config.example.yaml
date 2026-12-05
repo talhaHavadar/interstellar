@@ -16,6 +16,14 @@ listen: "127.0.0.1:8420"
 # fails. Keep it well under sshd's 120s LoginGraceTime. Default 60s.
 # challenge_timeout: 60s
 
+# Idle time after which the HTTP listener writes an SSE comment line to an
+# open response stream, so clients with idle read timeouts (hermes-agent drops
+# a stream silent for 300s) survive long tool calls. Valid in every protocol
+# version; the gateway sends no MCP ping requests, which clients on protocol
+# 2026-07-28 or later do not serve. 0 disables. Default 30s. Stdio ignores it;
+# there, --mcp-keepalive=<interval> turns on pings to older clients only.
+# mcp_keepalive: 30s
+
 # Directory scanned for wormhole plugin executables at startup.
 wormhole_dir: "/var/lib/interstellar/wormholes"
 
