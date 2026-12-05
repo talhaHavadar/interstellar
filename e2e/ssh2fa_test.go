@@ -185,9 +185,15 @@ func newHarness(t *testing.T, o harnessOpts) *harness {
 		return h
 	}
 
+	h.startDaemon(daemon, configPath, wormholeDir, []string{"E2E_SSH_PASSWORD=" + pw})
+	return h
+}
+
+func (h *harness) startDaemon(daemon, configPath, wormholeDir string, env []string) {
+	t := h.t
 	addr := freeAddr(t)
 	cmd := exec.Command(daemon, "--listen", addr, "--config", configPath, "--wormhole-dir", wormholeDir)
-	cmd.Env = append(os.Environ(), "E2E_SSH_PASSWORD="+pw)
+	cmd.Env = append(os.Environ(), env...)
 	cmd.Stderr = h.stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -212,7 +218,6 @@ func newHarness(t *testing.T, o harnessOpts) *harness {
 		time.Sleep(50 * time.Millisecond)
 	}
 	h.mcpURL = "http://" + addr
-	return h
 }
 
 type agent struct {

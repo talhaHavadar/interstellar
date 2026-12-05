@@ -76,6 +76,44 @@ targets:
   #         answer: interactive
   #       # also: answer: { static: "push" } or { static_env: SOME_VAR }
 
+  # A host reachable only through another host, like `ssh -J`. The jump
+  # host's "jump" port forwards TCP connections, and "inner" resolves on the
+  # jump host, not here. The two jump.example.com targets share one login
+  # because their config is identical, so you enter one code. The YAML anchor
+  # (&jump-host, *jump-host) keeps the two copies equal. Inner needs its own
+  # known_hosts entry under the name "inner".
+  # orthus:
+  #   wormhole: ssh
+  #   port: target
+  #   idle_timeout: 30m
+  #   config: &jump-host
+  #     host: jump.example.com
+  #     user: ops
+  #     known_hosts_file: /etc/interstellar/known_hosts
+  #     password_env: JUMP_PW
+  #     challenges:
+  #       - prompt: "(?i)password"
+  #         answer: password
+  #       - prompt: "(?i)verification code"
+  #         answer: interactive
+  # orthus-jump:
+  #   wormhole: ssh
+  #   port: jump
+  #   idle_timeout: 30m
+  #   visible: false
+  #   config: *jump-host
+  # pinwheel:
+  #   wormhole: ssh
+  #   port: target
+  #   idle_timeout: 30m
+  #   via:
+  #     net: orthus-jump
+  #   config:
+  #     host: inner
+  #     user: ops
+  #     known_hosts_file: /etc/interstellar/known_hosts
+  #     password_env: INNER_PW
+
   # A WireGuard tunnel providing a network-context other targets route
   # through. Userspace (no root, no kernel interface); config_file is a
   # standard wg-quick file. The wireguard wormhole is built from the separate

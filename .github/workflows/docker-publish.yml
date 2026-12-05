@@ -9,6 +9,11 @@ on:
     branches: [main]
 permissions:
   contents: read
+# Runs on the same ref take turns, so an older commit cannot finish last and
+# overwrite :latest. Pull request runs cancel their outdated predecessors.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   IMAGE: ghcr.io/${{ github.repository }}
 jobs:

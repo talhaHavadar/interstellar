@@ -10,3 +10,8 @@ deploy/interstellar-mcp/config.yaml
 deploy/interstellar-mcp/wormholes/
 /interstellard
 /mcp-stdio
+/echo
+/local-exec
+/ssh
+/sysinfo
+/uname

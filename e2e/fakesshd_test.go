@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -22,6 +23,7 @@ const (
 	modeKeyPasswordCodeOneRound
 	modePasswordCodeTwoRounds
 	modePasswordOnly
+	modePasswordMethod
 )
 
 const (
@@ -51,6 +53,24 @@ type fakeSSHD struct {
 	pwAttempts   atomic.Int32
 	blackhole    atomic.Bool
 	release      chan struct{}
+
+	password         string
+	hosts            map[string]string // fake hostname -> real address, for direct-tcpip
+	refuseForwarding atomic.Bool
+	forwardedMu      sync.Mutex
+	forwarded        []string
+}
+
+func (d *fakeSSHD) Resolve(name, addr string) {
+	d.forwardedMu.Lock()
+	d.hosts[name] = addr
+	d.forwardedMu.Unlock()
+}
+
+func (d *fakeSSHD) Forwarded() []string {
+	d.forwardedMu.Lock()
+	defer d.forwardedMu.Unlock()
+	return append([]string(nil), d.forwarded...)
 }
 
 func genKey(t *testing.T) (ssh.Signer, []byte) {
@@ -89,7 +109,7 @@ func startFakeSSHD(t *testing.T, mode sshdMode, clientPub ssh.PublicKey) *fakeSS
 	d := &fakeSSHD{
 		Addr: ln.Addr().String(), Host: host, Port: port,
 		hostSigner: hostSigner, ecdsaSigner: ecSigner, clientPub: clientPub, mode: mode,
-		code: sshdTOTP, usedCode: map[string]bool{}, release: make(chan struct{}),
+		password: sshdPassword, hosts: map[string]string{}, code: sshdTOTP, usedCode: map[string]bool{}, release: make(chan struct{}),
 	}
 	t.Cleanup(func() {
 		close(d.release)
@@ -189,7 +209,7 @@ func (d *fakeSSHD) kiCallback(conn ssh.ConnMetadata, c ssh.KeyboardInteractiveCh
 				return false, err
 			}
 			d.pwAttempts.Add(1)
-			return a[0] == sshdPassword && d.codeOK(a[1]), nil
+			return a[0] == d.password && d.codeOK(a[1]), nil
 		})
 		return nil, err
 	case modePasswordCodeTwoRounds:
@@ -199,7 +219,7 @@ func (d *fakeSSHD) kiCallback(conn ssh.ConnMetadata, c ssh.KeyboardInteractiveCh
 				return false, err
 			}
 			d.pwAttempts.Add(1)
-			return a[0] == sshdPassword, nil
+			return a[0] == d.password, nil
 		})
 		if err != nil {
 			return nil, err
@@ -219,7 +239,7 @@ func (d *fakeSSHD) kiCallback(conn ssh.ConnMetadata, c ssh.KeyboardInteractiveCh
 				return false, err
 			}
 			d.pwAttempts.Add(1)
-			return a[0] == sshdPassword, nil
+			return a[0] == d.password, nil
 		})
 	}
 }
@@ -237,6 +257,14 @@ func (d *fakeSSHD) serve(nc net.Conn) {
 				return nil, fmt.Errorf("unknown key")
 			}
 			return nil, &ssh.PartialSuccessError{Next: kiNext}
+		}
+	case modePasswordMethod:
+		cfg.PasswordCallback = func(_ ssh.ConnMetadata, pw []byte) (*ssh.Permissions, error) {
+			d.pwAttempts.Add(1)
+			if string(pw) != d.password {
+				return nil, fmt.Errorf("wrong password")
+			}
+			return nil, nil
 		}
 	default:
 		cfg.KeyboardInteractiveCallback = d.kiCallback
@@ -260,6 +288,10 @@ func (d *fakeSSHD) serve(nc net.Conn) {
 		}
 	}()
 	for nch := range chans {
+		if nch.ChannelType() == "direct-tcpip" {
+			go d.forward(nch)
+			continue
+		}
 		if nch.ChannelType() != "session" {
 			_ = nch.Reject(ssh.UnknownChannelType, "no")
 			continue
@@ -293,3 +325,51 @@ func (d *fakeSSHD) session(ch ssh.Channel, reqs <-chan *ssh.Request) {
 		return
 	}
 }
+
+func (d *fakeSSHD) forward(nch ssh.NewChannel) {
+	var p struct {
+		Host     string
+		Port     uint32
+		OrigAddr string
+		OrigPort uint32
+	}
+	if err := ssh.Unmarshal(nch.ExtraData(), &p); err != nil {
+		_ = nch.Reject(ssh.ConnectionFailed, "bad payload")
+		return
+	}
+	d.forwardedMu.Lock()
+	d.forwarded = append(d.forwarded, net.JoinHostPort(p.Host, fmt.Sprint(p.Port)))
+	target, ok := d.hosts[p.Host]
+	d.forwardedMu.Unlock()
+	if d.refuseForwarding.Load() {
+		_ = nch.Reject(ssh.Prohibited, "open failed")
+		return
+	}
+	if !ok {
+		if net.ParseIP(p.Host) == nil {
+			_ = nch.Reject(ssh.ConnectionFailed, "no such host")
+			return
+		}
+		target = net.JoinHostPort(p.Host, fmt.Sprint(p.Port))
+	}
+	up, err := net.Dial("tcp", target)
+	if err != nil {
+		_ = nch.Reject(ssh.ConnectionFailed, err.Error())
+		return
+	}
+	ch, reqs, err := nch.Accept()
+	if err != nil {
+		up.Close()
+		return
+	}
+	go ssh.DiscardRequests(reqs)
+	go func() {
+		_, _ = io.Copy(up, ch)
+		up.Close()
+	}()
+	_, _ = io.Copy(ch, up)
+	ch.Close()
+	up.Close()
+}
+
+func marshalAuthorized(s ssh.Signer) []byte { return ssh.MarshalAuthorizedKey(s.PublicKey()) }

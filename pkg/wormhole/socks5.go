@@ -3,12 +3,19 @@ package wormhole
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"strconv"
 	"sync"
+	"syscall"
 )
+
+// ErrNotAllowed is returned by a DialFunc to refuse a connection by policy.
+// The SOCKS5 server answers it with reply code 0x02, "connection not allowed
+// by ruleset", so the client can tell a refusal from a network failure.
+var ErrNotAllowed = errors.New("connection not allowed by ruleset")
 
 // DialFunc opens a connection to addr through some network context (a VPN
 // tunnel, a tailnet, ...). network is always "tcp" for the SOCKS5 CONNECT
@@ -22,6 +29,8 @@ const (
 	socksCmdConnect    = 0x01
 	socksRepSuccess    = 0x00
 	socksRepFailure    = 0x01
+	socksRepNotAllowed = 0x02
+	socksRepRefused    = 0x05
 	socksRepCmdNotSup  = 0x07
 	socksRepAddrNotSup = 0x08
 	socksAtypIPv4      = 0x01
@@ -38,11 +47,40 @@ type socksServer struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+
+	mu    sync.Mutex
+	conns map[net.Conn]struct{}
+}
+
+func (s *socksServer) track(c net.Conn) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ctx.Err() != nil {
+		return false
+	}
+	s.conns[c] = struct{}{}
+	return true
+}
+
+func (s *socksServer) untrack(c net.Conn) {
+	s.mu.Lock()
+	delete(s.conns, c)
+	s.mu.Unlock()
+}
+
+func dialFailureCode(err error) byte {
+	switch {
+	case errors.Is(err, ErrNotAllowed):
+		return socksRepNotAllowed
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return socksRepRefused
+	}
+	return socksRepFailure
 }
 
 func newSocksServer(ln net.Listener, dial DialFunc) *socksServer {
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &socksServer{ln: ln, dial: dial, ctx: ctx, cancel: cancel}
+	s := &socksServer{ln: ln, dial: dial, ctx: ctx, cancel: cancel, conns: map[net.Conn]struct{}{}}
 	s.wg.Add(1)
 	go s.serve()
 	return s
@@ -59,6 +97,10 @@ func (s *socksServer) serve() {
 		go func() {
 			defer s.wg.Done()
 			defer conn.Close()
+			if !s.track(conn) {
+				return
+			}
+			defer s.untrack(conn)
 			s.handle(conn)
 		}()
 	}
@@ -67,6 +109,11 @@ func (s *socksServer) serve() {
 func (s *socksServer) stop() error {
 	s.cancel()
 	err := s.ln.Close()
+	s.mu.Lock()
+	for c := range s.conns {
+		c.Close()
+	}
+	s.mu.Unlock()
 	s.wg.Wait()
 	return err
 }
@@ -108,10 +155,14 @@ func (s *socksServer) handle(c net.Conn) {
 
 	remote, err := s.dial(s.ctx, "tcp", addr)
 	if err != nil {
-		s.reply(c, socksRepFailure)
+		s.reply(c, dialFailureCode(err))
 		return
 	}
 	defer remote.Close()
+	if !s.track(remote) {
+		return
+	}
+	defer s.untrack(remote)
 	if err := s.reply(c, socksRepSuccess); err != nil {
 		return
 	}

@@ -3,7 +3,13 @@
 // the SSH connection can be routed through a VPN or other tunnel without the
 // SSH wormhole knowing what kind of tunnel it is.
 //
-// Like local-exec, it exposes no agent-facing tools — only the port. A
+// It also provides a network-context port named "jump", which forwards TCP
+// connections through the remote host, like ssh -J. Another ssh target routes
+// through it with via. Links whose connection config is identical share one
+// login, so a target on port "target" and one on port "jump" with the same
+// config ask for one code.
+//
+// Like local-exec, it exposes no agent-facing tools, only the ports. A
 // purpose-built consumer wormhole holds the link and decides what runs.
 //
 // Target configuration (admin-supplied, never from the agent):
@@ -41,15 +47,44 @@
 //	  - prompt: "(?i)verification code"
 //	    answer: interactive
 //
+// Jump host example. The inner host resolves on the jump host, and its host
+// key is checked under the name as dialled:
+//
+//	orthus:
+//	  wormhole: ssh
+//	  port: target
+//	  config: &orthus
+//	    host: jump.example.com
+//	    user: ops
+//	    known_hosts_file: /etc/interstellar/known_hosts
+//	    password_env: ORTHUS_PW
+//	    challenges: [...]
+//	orthus-jump:
+//	  wormhole: ssh
+//	  port: jump
+//	  config: *orthus
+//	pinwheel:
+//	  wormhole: ssh
+//	  port: target
+//	  via:
+//	    net: orthus-jump
+//	  config:
+//	    host: inner
+//	    user: ops
+//	    known_hosts_file: /etc/interstellar/known_hosts
+//	    password_env: PINWHEEL_PW
+//
 // The wormhole sends keepalive@openssh.com every keepalive_interval_ms,
 // 30000 by default. A negative value disables it. When the connection dies,
 // the core drops the link and the next call reconnects. See
-// docs/design/ssh-interactive-auth.md.
+// docs/design/ssh-interactive-auth.md and docs/design/ssh-jump-host.md.
 package main
 
 import (
 	"context"
 	"fmt"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/talhaHavadar/interstellar/pkg/wormhole"
 )
@@ -73,18 +108,26 @@ func main() {
 		},
 		openSSHLink,
 	)
+	w.Provide(
+		wormhole.Port{
+			Name:        "jump",
+			Type:        wormhole.PortTypeNetworkContext,
+			Description: "TCP forwarding through the remote host, for use as another target's via",
+		},
+		openJumpLink,
+	)
 
 	w.Serve()
 }
 
-func openSSHLink(ctx context.Context, req *wormhole.LinkRequest) (*wormhole.ActiveLink, error) {
+func acquireConn(ctx context.Context, req *wormhole.LinkRequest) (*sharedConn, error) {
 	cfg, err := parseConfig(req.Config)
 	if err != nil {
 		return nil, err
 	}
 
-	// Route through a network-context link if one was provided.
 	dial := directDialer
+	upstream := ""
 	if link, ok := findLink(req.Links, wormhole.PortTypeNetworkContext); ok {
 		var nc wormhole.NetworkContextDescriptor
 		if err := link.DecodeDescriptor(&nc); err != nil {
@@ -94,31 +137,56 @@ func openSSHLink(ctx context.Context, req *wormhole.LinkRequest) (*wormhole.Acti
 		if err != nil {
 			return nil, err
 		}
+		upstream = nc.DialerSocket
 	}
 
 	cfg.prompt = req.Prompt
-	client, err := connect(ctx, cfg, dial)
+	return sharedConns.Acquire(ctx, connKey(cfg, upstream), cfg.keepalive(), func(ctx context.Context) (*ssh.Client, error) {
+		return connect(ctx, cfg, dial)
+	})
+}
+
+func openSSHLink(ctx context.Context, req *wormhole.LinkRequest) (*wormhole.ActiveLink, error) {
+	conn, err := acquireConn(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	died := make(chan struct{})
-	go supervise(client, cfg.keepalive(), died)
-
 	run := func(ctx context.Context, cmd wormhole.Command, sink wormhole.ExecSink) error {
-		return runOverSSH(ctx, client, cmd, sink)
+		return runOverSSH(ctx, conn.client, cmd, sink)
 	}
 	desc, stop, err := wormhole.ServeExecEndpoint(wormhole.LinkSocketDir(req.LinkID), run)
 	if err != nil {
-		client.Close()
+		conn.Release()
 		return nil, err
 	}
-
 	return &wormhole.ActiveLink{
 		Descriptor: desc,
-		Died:       died,
+		Died:       conn.Died(),
 		Close: func() error {
-			_ = stop()
-			return client.Close()
+			err := stop()
+			conn.Release()
+			return err
+		},
+	}, nil
+}
+
+func openJumpLink(ctx context.Context, req *wormhole.LinkRequest) (*wormhole.ActiveLink, error) {
+	conn, err := acquireConn(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	desc, stop, err := wormhole.ServeNetworkContext(wormhole.LinkSocketDir(req.LinkID), forwardDialer(conn.client))
+	if err != nil {
+		conn.Release()
+		return nil, err
+	}
+	return &wormhole.ActiveLink{
+		Descriptor: desc,
+		Died:       conn.Died(),
+		Close: func() error {
+			err := stop()
+			conn.Release()
+			return err
 		},
 	}, nil
 }

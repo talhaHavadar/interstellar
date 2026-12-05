@@ -42,6 +42,42 @@ targets:
 #         answer: password
 #       - prompt: "(?i)verification code"
 #         answer: interactive
+# A host reachable only through another host, like `ssh -J`. "inner" resolves
+# on jump.example.com, not in the container. The two jump.example.com targets
+# share one login and one code because their config is the same anchor. Add a
+# known_hosts line for `inner` as well.
+#
+# orthus:
+#   wormhole: ssh
+#   port: target
+#   idle_timeout: 30m
+#   config: &jump-host
+#     host: jump.example.com
+#     user: ops
+#     known_hosts_file: /etc/interstellar/known_hosts
+#     password_env: JUMP_PW
+#     challenges:
+#       - prompt: "(?i)password"
+#         answer: password
+#       - prompt: "(?i)verification code"
+#         answer: interactive
+# orthus-jump:
+#   wormhole: ssh
+#   port: jump
+#   idle_timeout: 30m
+#   visible: false
+#   config: *jump-host
+# inner:
+#   wormhole: ssh
+#   port: target
+#   idle_timeout: 30m
+#   via:
+#     net: orthus-jump
+#   config:
+#     host: inner
+#     user: ops
+#     known_hosts_file: /etc/interstellar/known_hosts
+#     password_env: INNER_PW
 policy:
   # exec.arbitrary is denied by default; opt specific wormholes in here.
   deny_capabilities: [exec.arbitrary]
