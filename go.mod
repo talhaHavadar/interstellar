@@ -3,7 +3,7 @@ module github.com/talhaHavadar/interstellar
 go 1.26.4
 
 require (
-	github.com/google/jsonschema-go v0.4.3
+	github.com/google/jsonschema-go v0.4.4
 	github.com/hashicorp/go-hclog v1.6.3
 	github.com/hashicorp/go-plugin v1.8.0
 	github.com/modelcontextprotocol/go-sdk v1.9.1
